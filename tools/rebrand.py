@@ -38,6 +38,9 @@ def main() -> None:
         # a link to one specific Actions run of the old repository makes no sense in the new one
         new = re.sub(r"\[запуск \d+\]\((https://github\.com/[\w.-]+/[\w.-]+/actions)/runs/\d+\)",
                      r"[вкладка Actions](\1)", new)
+        # the bench report of the new repository comes from its own docker-check run
+        new = re.sub(r"Отчёт создан на коммите `[0-9a-f]+`[^\n]*\n",
+                     "В новом репозитории отчёт создаёт проверка docker-check (GitHub Actions): бенч против контейнера в лимитах жюри.\n", new)
         if args.site:
             new = new.replace(OLD_SITE, args.site.rstrip("/"))
         if new != text:
