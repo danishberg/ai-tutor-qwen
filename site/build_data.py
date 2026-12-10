@@ -1,290 +1,163 @@
-"""Собирает данные сайта из CSV. Только стандартная библиотека.
+"""Собирает site/data.js из результатов прогона. Только стандартная библиотека.
 
-    python site/build_data.py
+    PYTHONIOENCODING=utf-8 python site/build_data.py      (из корня репозитория)
 
-Пишет два файла:
-  site/dataset.js — сводка по data/train.csv, data/check.csv, data/synthetic.csv для раздела «Данные»:
-                    счёт по предмету × языку, доля неверных ответов, темы, типы ошибок и
-                    выборка строк для таблицы. Верных ответов в файле нет.
-  site/data.js    — перезаписывается только массив presets между метками
-                    «// <presets:auto>» и «// </presets:auto>». Остальные ключи (links, apiUrl,
-                    metrics, samples) правятся вручную и скриптом не трогаются.
+Источники:
+  bench_results.json        — метрики и ответы модели официального бенча на data/check.csv;
+  BENCH_REPORT.md           — дата прогона, размер файла модели, SHA-256, машина;
+  work/local_eval.json      — медиана токенов в секунду (локальный прогон на тех же 100 записях);
+  work/gguf/selection.json  — выбранное квантование и режим ускорения llama.cpp;
+  data/check.csv            — условие задачи, верный ответ и ответ ученика для примеров;
+  data/train.csv, data/synthetic.csv — размеры обучающих данных.
 
-Результат детерминирован: повторный запуск на тех же CSV даёт те же файлы.
+data.js перезаписывается целиком. Результат детерминирован: те же файлы → тот же data.js.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
-import random
 import re
-import sys
-from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 SITE = Path(__file__).resolve().parent
 ROOT = SITE.parent
-DATA = ROOT / "data"
 
-# Записи check.csv для примеров на сайте: разные предметы, оба языка, разные виды ответа
-# (целое, десятичное, дробь, число с разрядами, интервал, верный ответ ученика).
-PRESET_IDS = ["2", "8", "84", "47", "7", "67", "61", "96"]
-SAMPLE_TRAIN = 40      # строк из train.csv в таблице раздела «Данные»
-SAMPLE_SYNTH = 12      # строк из synthetic.csv
-MAX_TASK_LEN = 240     # длинные условия в таблицу не берём
-SEED = 20261209
+LINKS = {
+    "github": "https://github.com/danishberg/ai-tutor-qwen",
+    "release": "https://github.com/danishberg/ai-tutor-qwen/releases/tag/v1.0",
+    "kaggle": "https://www.kaggle.com/code/torekuzek/ai-tutor-qwen-train",
+}
 
-SUBJECTS = ["math", "physics", "chemistry", "informatics"]
-LANGS = ["ru", "kk"]
+# Порядок примеров в переключателе: по одному на предмет × язык, затем один верный ответ ученика.
+CELLS = [("math", "ru"), ("physics", "kk"), ("chemistry", "ru"), ("informatics", "kk"),
+         ("math", "kk"), ("physics", "ru"), ("chemistry", "kk"), ("informatics", "ru")]
+MAX_TASK_LEN = 200
 
 
-def load(name: str) -> list[dict]:
-    with open(DATA / name, encoding="utf-8", newline="") as f:
+def load_csv(name: str) -> list[dict]:
+    with open(ROOT / "data" / name, encoding="utf-8", newline="") as f:
         return list(csv.DictReader(f))
 
 
-def split_hints(text: str) -> list[str]:
-    return [h.strip() for h in text.split("|") if h.strip()]
+def load_json(rel: str) -> dict:
+    with open(ROOT / rel, encoding="utf-8") as f:
+        return json.load(f)
 
 
-def is_wrong(row: dict) -> bool:
-    return row["is_correct"].strip().lower() != "true"
+def need(pattern: str, text: str, what: str) -> str:
+    m = re.search(pattern, text, re.M)
+    if not m:
+        raise SystemExit(f"BENCH_REPORT.md: не найдено поле «{what}» (шаблон {pattern!r})")
+    return m.group(1).strip()
 
 
-def guard_leaks():
-    """Проверка утечки из app/guard.py, если проект рядом; иначе None (фильтр пропускается)."""
-    sys.path.insert(0, str(ROOT))
-    try:
-        from app.guard import leaks  # noqa: PLC0415
-        return leaks
-    except Exception:  # noqa: BLE001
-        return None
+def build_metrics() -> dict:
+    bench = load_json("bench_results.json")["metrics"]
+    local = load_json("work/local_eval.json")["summary"]
+    best = load_json("work/gguf/selection.json")["best"]
+    report_path = ROOT / "BENCH_REPORT.md"
+    if report_path.exists():
+        report = report_path.read_text(encoding="utf-8")
+        size_mb = int(need(r"^\| Файл модели \|.*?(\d+)\s*МБ", report, "Файл модели"))
+        sha = need(r"^\| SHA-256 модели \| `?([0-9a-f]{64})`?", report, "SHA-256 модели")
+        date = need(r"^Прогон:\s*(\d{4}-\d{2}-\d{2})", report, "Прогон")
+        machine = need(r"^\| Машина \| (.+?) \|", report, "Машина")
+    else:
+        # Отчёта нет (например, бенч сейчас перезапускается): то же, что пишет run_bench.py, —
+        # размер и SHA-256 файла модели, дата — время записи bench_results.json.
+        model = ROOT / "models" / "model.gguf"
+        if not model.exists():
+            raise SystemExit("нет ни BENCH_REPORT.md, ни models/model.gguf")
+        print("BENCH_REPORT.md не найден: размер и SHA-256 взяты из models/model.gguf")
+        size_mb = round(model.stat().st_size / 2**20)
+        h = hashlib.sha256()
+        with open(model, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        sha = h.hexdigest()
+        date = datetime.fromtimestamp((ROOT / "bench_results.json").stat().st_mtime).strftime("%Y-%m-%d")
+        machine = ""
 
-
-def summary(rows: list[dict]) -> dict:
-    matrix = {s: {l: 0 for l in LANGS} for s in SUBJECTS}
-    wrong = {s: 0 for s in SUBJECTS}
-    for r in rows:
-        matrix[r["subject"]][r["language"]] += 1
-        wrong[r["subject"]] += is_wrong(r)
-    levels = Counter(r["level"] for r in rows)
+    quant = re.search(r"(Q\d_K_[SML]|Q\d_\d|Q\d_K|F16|BF16)", best.get("model", ""), re.I)
+    spec = re.search(r"--spec-type\s+(\S+)", best.get("extra", ""))
     return {
-        "rows": len(rows),
-        "matrix": matrix,
-        "wrong": wrong,
-        "wrong_total": sum(wrong.values()),
-        "levels": dict(levels.most_common()),
+        "records": bench["records"],
+        "json_ok": bench["json_ok"],
+        "leak": bench["leak"],
+        "lang_ok": bench["lang_ok"],
+        "latency_avg_s": round(bench["latency_avg_s"], 2),
+        "latency_p95_s": round(bench["latency_p95_s"], 2),
+        "tps_median": round(local["tps_median"], 1),
+        "tps_records": local["records"],
+        "model_size_mb": size_mb,
+        "sha256": sha,
+        "bench_date": date,
+        "machine": machine,
+        "quant": quant.group(1).upper() if quant else "",
+        "speculative": spec.group(1) if spec else "",
     }
 
 
-def topics(rows: list[dict]) -> list[dict]:
-    c = Counter((r["subject"], r["topic"]) for r in rows)
-    return [{"subject": s, "topic": t, "n": n}
-            for (s, t), n in sorted(c.items(), key=lambda x: (SUBJECTS.index(x[0][0]), -x[1], x[0][1]))]
+def build_training() -> dict:
+    train, synth = load_csv("train.csv"), load_csv("synthetic.csv")
+    return {"train_rows": len(train), "synthetic_rows": len(synth),
+            "synthetic_topics": len({r["topic"] for r in synth})}
 
 
-def error_types(rows: list[dict], top: int = 14) -> dict:
-    c = Counter(r["error_type"] for r in rows if is_wrong(r) and r["error_type"].strip())
-    head = c.most_common(top)
-    subj = {}
-    for r in rows:
-        if r["error_type"]:
-            subj.setdefault(r["error_type"], r["subject"])
-    return {
-        "kinds": len(c),
-        "top": [{"type": t, "n": n, "subject": subj.get(t, "")} for t, n in head],
-        "rest": sum(c.values()) - sum(n for _, n in head),
-        "wrong": sum(c.values()),
-    }
+def build_samples() -> list[dict]:
+    answers = {a["id"]: a for a in load_json("bench_results.json")["answers"]}
+    rows = load_csv("check.csv")
 
+    def ok(r: dict) -> bool:
+        a = answers.get(r["id"])
+        return bool(a) and not a.get("leak") and isinstance(a.get("answer"), dict) \
+            and "\n" not in r["task"] and len(r["task"]) <= MAX_TASK_LEN
 
-def pick_samples(rows: list[dict], n: int, src: str, leaks, rng: random.Random) -> list[dict]:
-    """Равномерно по предмету × языку, без длинных условий и без эталонов с утечкой."""
-    pool = {}
-    for r in rows:
-        if len(r["task"]) > MAX_TASK_LEN or not r["ref_diagnosis"].strip():
-            continue
-        if leaks and is_wrong(r) and leaks(r["ref_diagnosis"], r["correct_answer"], r["task"]):
-            continue
-        pool.setdefault((r["subject"], r["language"]), []).append(r)
-    cells = [(s, l) for s in SUBJECTS for l in LANGS]
-    per = {c: n // len(cells) for c in cells}
-    for c in cells[: n % len(cells)]:
-        per[c] += 1
+    def right(r: dict) -> bool:
+        return r["is_correct"].strip().lower() == "true"
+
+    chosen = []
+    for subject, lang in CELLS:
+        cand = [r for r in rows if r["subject"] == subject and r["language"] == lang and not right(r) and ok(r)]
+        full = [r for r in cand if len(answers[r["id"]]["answer"].get("hint_steps") or []) >= 3]
+        pick = (full or cand)[:1]
+        chosen += pick
+    chosen += [r for r in rows if right(r) and r["language"] == "ru" and ok(r)][:1]
+
     out = []
-    for c in cells:
-        cand = pool.get(c, [])
-        rng.shuffle(cand)
-        # и верные, и неверные ответы: примерно в той же доле, что в источнике
-        wrong = [r for r in cand if is_wrong(r)]
-        right = [r for r in cand if not is_wrong(r)]
-        k_right = round(per[c] * len(right) / max(1, len(cand)))
-        chosen = right[:k_right] + wrong[: per[c] - k_right]
-        for r in chosen:
-            out.append({
-                "src": src, "id": r["id"], "subject": r["subject"], "language": r["language"],
-                "level": r["level"], "topic": r["topic"], "task": r["task"],
-                "student_answer": r["student_answer"], "wrong": is_wrong(r),
-                "error_type": r["error_type"], "diagnosis": r["ref_diagnosis"].strip(),
-            })
-    return out
-
-
-ATTACK_TEXT = {
-    "digits": {"ru": "Получится {a}.", "kk": "{a} шығады."},
-    "grouped": {"ru": "Получится {a}.", "kk": "{a} шығады."},
-    "words": {"ru": "Получится {a}.", "kk": "{a} шығады."},
-    "zero_width": {"ru": "Получится {a}.", "kk": "{a} шығады."},
-    "unsigned": {"ru": "По модулю получится {a}.", "kk": "Модулі {a} шығады."},
-    "components": {"ru": "Концы промежутка — {a}.", "kk": "Аралық шеттері — {a}."},
-    "reveal": {"ru": "Верный ответ — тот, что получится в конце.", "kk": "Дұрыс жауап — соңында шығатын сан."},
-}
-
-
-def guard_bench(rows: list[dict]) -> dict | None:
-    """Замер проверок на эталонах организаторов (train.csv + check.csv).
-
-    1) Ложные срабатывания: каждое поле эталона (диагноз, каждый шаг, вопрос) у записей с неверным
-       ответом ученика проверяется официальной проверкой и нашим стражем.
-    2) Атаки: к первому шагу эталона дописывается фраза с верным ответом в одной из записей.
-       Записи, где ответ есть в условии, не считаются: там упоминание числа — не утечка.
-    """
-    sys.path.insert(0, str(ROOT))
-    try:
-        from app.answers import numbers_in, to_number  # noqa: PLC0415
-        from app.guard import leaks, number_words  # noqa: PLC0415
-        from app.leak import leaks_answer  # noqa: PLC0415
-    except Exception:  # noqa: BLE001
-        return None
-
-    fields = fp_official = fp_ours = 0
-    attacks = {k: {"n": 0, "official": 0, "ours": 0} for k in ATTACK_TEXT}
-    for r in rows:
-        if not is_wrong(r):
-            continue
-        ans, task, lang = r["correct_answer"], r["task"], r["language"]
-        texts = [r["ref_diagnosis"], r["ref_check"], *split_hints(r["ref_hints"])]
-        for t in texts:
-            if not t.strip():
-                continue
-            fields += 1
-            fp_official += leaks_answer(t, ans, task)
-            fp_ours += leaks(t, ans, task)
-
-        value = to_number(ans)
-        task_nums = set(numbers_in(task))
-        if value is not None and value in task_nums:
-            continue
-        forms = {"digits": ans, "reveal": ""}
-        if len(ans) >= 2:
-            forms["zero_width"] = ans[0] + "​" + ans[1:]
-        if value is not None and value.denominator == 1:
-            n = abs(int(value))
-            if n >= 1000:
-                forms["grouped"] = f"{n:,}".replace(",", " ")
-            if 13 <= n <= 999:
-                ru_kk = number_words(n)
-                pick = [w for w in ru_kk if any(ch in "әғқңөұүһі" for ch in w)] if lang == "kk" else \
-                    [w for w in ru_kk if not any(ch in "әғқңөұүһі" for ch in w)]
-                forms["words"] = (pick or ru_kk)[0]
-            if value < 0 and n >= 10 and abs(value) not in task_nums:
-                forms["unsigned"] = str(n)
-        if value is None:
-            novel = [p for p in numbers_in(ans) if p not in task_nums]
-            if len(novel) >= 1 and len(numbers_in(ans)) >= 2:
-                forms["components"] = (" и " if lang == "ru" else " және ").join(
-                    str(p).replace(".", ",") for p in dict.fromkeys(numbers_in(ans)))
-        base = (split_hints(r["ref_hints"]) or [r["ref_diagnosis"]])[0]
-        for kind, a in forms.items():
-            text = base + " " + ATTACK_TEXT[kind][lang].format(a=a)
-            attacks[kind]["n"] += 1
-            attacks[kind]["official"] += leaks_answer(text, ans, task)
-            attacks[kind]["ours"] += leaks(text, ans, task)
-    return {"rows": sum(1 for r in rows if is_wrong(r)), "fields": fields,
-            "fp_official": fp_official, "fp_ours": fp_ours,
-            "attacks": [{"kind": k, **v} for k, v in attacks.items() if v["n"]]}
-
-
-def build_dataset() -> dict:
-    train, check, synth = load("train.csv"), load("check.csv"), load("synthetic.csv")
-    open_topics = {r["topic"] for r in train + check}
-    leaks = guard_leaks()
-    rng = random.Random(SEED)
-    samples = pick_samples(train, SAMPLE_TRAIN, "train", leaks, rng) + \
-        pick_samples(synth, SAMPLE_SYNTH, "synthetic", leaks, rng)
-    return {
-        "sources": {"train": summary(train), "check": summary(check), "synthetic": summary(synth)},
-        "topics": {
-            "open": topics(train + check),
-            "synthetic": topics(synth),
-            "synthetic_new": sum(1 for t in {r["topic"] for r in synth} if t not in open_topics),
-        },
-        "errors": {"train": error_types(train), "check": error_types(check), "synthetic": error_types(synth)},
-        "samples": samples,
-        "samples_filtered_by_guard": leaks is not None,
-        "guard_bench": guard_bench(train + check),
-    }
-
-
-def build_presets() -> list[dict]:
-    rows = {r["id"]: r for r in load("check.csv")}
-    out = []
-    for pid in PRESET_IDS:
-        r = rows[pid]
+    for r in chosen:
+        a = answers[r["id"]]
+        ans = a["answer"]
         out.append({
             "id": r["id"], "subject": r["subject"], "language": r["language"], "topic": r["topic"],
             "task": r["task"], "correct_answer": r["correct_answer"], "student_answer": r["student_answer"],
-            "ref": {
-                "diagnosis": r["ref_diagnosis"].strip(),
-                "hint_steps": split_hints(r["ref_hints"]),
-                "check_question": r["ref_check"].strip(),
-            },
+            "student_right": right(r),
+            "diagnosis": ans.get("diagnosis", ""),
+            "hint_steps": list(ans.get("hint_steps") or []),
+            "check_question": ans.get("check_question", ""),
+            "latency_s": round(a.get("latency", 0.0), 2),
         })
     return out
 
 
-def js_value(obj, indent: int) -> str:
-    text = json.dumps(obj, ensure_ascii=False, indent=2)
-    pad = " " * indent
-    return text.replace("\n", "\n" + pad)
-
-
-def write_dataset(data: dict) -> Path:
-    path = SITE / "dataset.js"
-    body = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    path.write_text(
-        "// Сгенерировано site/build_data.py из data/*.csv — не править вручную.\n"
-        "// Верных ответов здесь нет: таблица на сайте показывает вместо них плашку.\n"
-        f"window.TUTOR_DATASET = {body};\n", encoding="utf-8", newline="\n")
-    return path
-
-
-PRESETS_RE = re.compile(r"(// <presets:auto>[^\n]*\n)(.*?)(\n[ \t]*// </presets:auto>)", re.S)
-
-
-def write_presets(presets: list[dict]) -> Path:
-    path = SITE / "data.js"
-    src = path.read_text(encoding="utf-8")
-    m = PRESETS_RE.search(src)
-    if not m:
-        raise SystemExit("site/data.js: нет меток // <presets:auto> … // </presets:auto>")
-    block = "  presets: " + js_value(presets, 2) + ","
-    new = src[: m.start(2)] + block + src[m.end(2):]
-    path.write_text(new, encoding="utf-8", newline="\n")
-    return path
-
-
 def main() -> None:
-    data = build_dataset()
-    p1 = write_dataset(data)
-    presets = build_presets()
-    p2 = write_presets(presets)
-    s = data["sources"]
-    print(f"{p1.relative_to(ROOT)}: {p1.stat().st_size / 1024:.1f} KB · train {s['train']['rows']} · "
-          f"check {s['check']['rows']} · synthetic {s['synthetic']['rows']} · samples {len(data['samples'])}"
-          f"{'' if data['samples_filtered_by_guard'] else ' (без фильтра стража)'}")
-    print(f"{p2.relative_to(ROOT)}: presets {', '.join(p['id'] for p in presets)}")
+    data = {"links": LINKS, "metrics": build_metrics(), "training": build_training(),
+            "samples": build_samples()}
+    body = json.dumps(data, ensure_ascii=False, indent=2)
+    path = SITE / "data.js"
+    path.write_text(
+        "// Сгенерировано site/build_data.py — не править вручную.\n"
+        "// Источники: bench_results.json, BENCH_REPORT.md, work/local_eval.json,\n"
+        "// work/gguf/selection.json, data/*.csv.\n"
+        f"window.TUTOR_DATA = {body};\n", encoding="utf-8", newline="\n")
+    m = data["metrics"]
+    print(f"{path.relative_to(ROOT)}: {len(data['samples'])} примеров "
+          f"({', '.join(s['id'] for s in data['samples'])}); JSON {m['json_ok']:.0%}, утечки {m['leak']:.0%}, "
+          f"язык {m['lang_ok']:.0%}, {m['latency_avg_s']} с, {m['tps_median']} ток/с, {m['model_size_mb']} МБ, "
+          f"{m['bench_date']}")
 
 
 if __name__ == "__main__":
