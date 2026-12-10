@@ -31,14 +31,23 @@ def load_base(model_id: str, dtype: torch.dtype):
     for cls in (AutoModelForCausalLM, AutoModelForImageTextToText):
         for key in ("dtype", "torch_dtype"):
             try:
-                model = cls.from_pretrained(model_id, **{key: dtype})
-                print(f"модель загружена: {cls.__name__} ({type(model).__name__})")
-                return model
+                model, info = cls.from_pretrained(model_id, output_loading_info=True, **{key: dtype})
             except TypeError as exc:      # старое/новое имя аргумента dtype
                 last = exc
-            except (ValueError, KeyError) as exc:  # класс не подходит этой модели
+                continue
+            except (ValueError, KeyError, AttributeError) as exc:  # класс не подходит этой модели
                 last = exc
                 break
+            # текстовый класс на мультимодальном снимке может не найти веса под своими именами
+            # и молча оставить слои случайными — такой вариант отбрасываем
+            missing = [k for k in (info or {}).get("missing_keys", []) if "lm_head" not in k]
+            if missing:
+                last = RuntimeError(f"{cls.__name__}: не загружено {len(missing)} тензоров, например {missing[:3]}")
+                print(last, flush=True)
+                del model
+                break
+            print(f"модель загружена: {cls.__name__} ({type(model).__name__})")
+            return model
     raise RuntimeError(f"не удалось загрузить {model_id}: {last}")
 
 
@@ -119,10 +128,10 @@ def loss_fn(model, ids, mask, labels, amp: bool, parts=None):
     keep = target != -100
     with torch.autocast(device_type=ids.device.type, dtype=torch.float16, enabled=amp):
         if parts is not None:
-            hidden = parts[0](input_ids=ids, attention_mask=mask).last_hidden_state
+            hidden = parts[0](input_ids=ids, attention_mask=mask, use_cache=False).last_hidden_state
             logits = parts[1](hidden[:, :-1][keep])
             return torch.nn.functional.cross_entropy(logits.float(), target[keep])
-        logits = model(input_ids=ids, attention_mask=mask).logits
+        logits = model(input_ids=ids, attention_mask=mask, use_cache=False).logits
     logits = logits[:, :-1][keep].float()
     return torch.nn.functional.cross_entropy(logits, target[keep])
 
@@ -219,11 +228,40 @@ def main() -> None:
     step, micro, started, running = 0, 0, time.time(), 0.0
     bad_losses = 0
     epoch = 0
+    checkpointing, mark = False, None
     while step < total_steps:
         epoch += 1
+        restart = False
         for idx in batches(train, args.batch, True, rng):
             ids, mask, labels = collate(train, idx, pad_id, device)
-            loss = loss_fn(model, ids, mask, labels, amp, parts)
+            try:
+                loss = loss_fn(model, ids, mask, labels, amp, parts)
+                if torch.isfinite(loss):
+                    scaler.scale(loss / args.accum).backward()
+            except torch.cuda.OutOfMemoryError:
+                # не хватило памяти T4 на длинном батче: сначала gradient checkpointing,
+                # потом батч вдвое меньше при вдвое большем накоплении (эффективный батч тот же)
+                loss = None
+                optimizer.zero_grad(set_to_none=True)
+                micro -= micro % args.accum
+                del ids, mask, labels
+                torch.cuda.empty_cache()
+                if not checkpointing:
+                    checkpointing = True
+                    try:
+                        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+                        print("нехватка памяти GPU — включаю gradient checkpointing", flush=True)
+                        restart = True
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"gradient checkpointing недоступен: {exc}", flush=True)
+                if args.batch == 1:
+                    raise
+                args.batch //= 2
+                args.accum *= 2
+                print(f"нехватка памяти GPU — батч {args.batch}, накопление {args.accum}", flush=True)
+                restart = True
+                break
             if not torch.isfinite(loss):
                 # переполнение в fp16: без этой проверки GradScaler молча пропускал бы шаги,
                 # и ноутбук собрал бы необученную модель
@@ -235,7 +273,6 @@ def main() -> None:
                 if bad_losses > 20:
                     raise SystemExit("loss не конечен даже в fp32: уменьшите --lr")
                 continue
-            scaler.scale(loss / args.accum).backward()
             running += float(loss.detach())
             micro += 1
             if micro % args.accum:
@@ -247,10 +284,14 @@ def main() -> None:
             optimizer.zero_grad(set_to_none=True)
             schedule.step()
             step += 1
-            if step == 10 and args.time_budget_min:
-                per_step = (time.time() - started) / step
-                fit = int(args.time_budget_min * 60 / per_step)
-                print(f"{per_step:.1f} с на шаг; всего по плану {total_steps * per_step / 60:.0f} мин", flush=True)
+            if step == 5:
+                mark = time.time()
+            # скорость меряется на шагах 5–25: первые шаги включают компиляцию ядер Triton и прогрев,
+            # по ним число шагов сократилось бы зря
+            if step == 25 and args.time_budget_min and mark is not None:
+                per_step = (time.time() - mark) / 20
+                fit = step + int((args.time_budget_min * 60 - (time.time() - started)) / per_step)
+                print(f"{per_step:.1f} с на шаг; всего по плану {(time.time() - started + (total_steps - step) * per_step) / 60:.0f} мин", flush=True)
                 if fit < total_steps:
                     total_steps = plan["total"] = max(fit, step + 1)
                     print(f"не укладываемся в {args.time_budget_min} мин — сокращаю до {total_steps} шагов", flush=True)
@@ -262,6 +303,9 @@ def main() -> None:
                 running = 0.0
             if step >= total_steps:
                 break
+        if restart:
+            epoch -= 1
+            continue
         if val:
             val_loss = evaluate(model, val, args.batch, pad_id, device, amp, parts)
             print(f"эпоха {epoch}: контрольный loss {val_loss:.4f}", flush=True)

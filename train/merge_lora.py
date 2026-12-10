@@ -52,6 +52,10 @@ def match_key(module: str, keys: set[str], suffix_index: dict[str, list[str]]) -
         if start == 0 and suffix in keys:
             return suffix
         found = suffix_index.get(suffix, [])
+        if len(found) > 1:
+            # слой 0 текстовой модели и слой 0 блока MTP (mtp.layers.0.…) дают одинаковый суффикс:
+            # LoRA стоит только на текстовой модели, MTP и зрительная башня не обучались
+            found = [k for k in found if not any(p in ("mtp", "visual") for p in k.split(".")[:-len(parts[start:]) - 1])]
         if len(found) == 1:
             return found[0]
         if len(found) > 1:

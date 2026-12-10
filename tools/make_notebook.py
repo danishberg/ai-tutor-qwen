@@ -65,6 +65,25 @@ code("""
 !pip install -q -U "transformers>=5" "peft>=0.17" accelerate safetensors sentencepiece protobuf huggingface_hub
 # ускоренная реализация линейного внимания Qwen3.5; без неё всё работает, только медленнее
 !pip install -q flash-linear-attention || echo "flash-linear-attention не установился — используется эталонная реализация"
+# ядра Triton из flash-linear-attention могут не собраться на T4 (sm75): проверяем прямой и обратный
+# проход на формах Qwen3.5 в отдельном процессе; если упало — удаляем пакет, transformers возьмёт эталонную реализацию
+import subprocess
+FLA_CHECK = '''
+import torch
+from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+d = dict(device="cuda", dtype=torch.float16)
+q, k, v = (torch.randn(2, 300, 16, 128, **d, requires_grad=True) for _ in range(3))
+g = -torch.rand(2, 300, 16, device="cuda", requires_grad=True)
+beta = torch.rand(2, 300, 16, **d, requires_grad=True)
+out, _ = chunk_gated_delta_rule(q, k, v, g=g, beta=beta, use_qk_l2norm_in_kernel=True)
+out.float().sum().backward()
+torch.cuda.synchronize()
+assert torch.isfinite(out).all() and torch.isfinite(q.grad).all()
+print("flash-linear-attention: ядра работают на этой GPU")
+'''
+if subprocess.run([sys.executable, "-c", FLA_CHECK]).returncode != 0:
+    print("flash-linear-attention не работает на этой GPU — удаляю, обучение пойдёт на эталонной реализации")
+    subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "flash-linear-attention", "fla-core"])
 import torch, transformers, peft
 print("torch", torch.__version__, "| transformers", transformers.__version__, "| peft", peft.__version__,
       "| cuda:", torch.cuda.is_available())
