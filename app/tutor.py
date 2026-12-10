@@ -29,6 +29,7 @@ from pathlib import Path
 
 from app import guard
 from app.answers import is_right
+from app.leak import is_same_answer
 from app.fallback import Fallback
 from app.prompt import GRAMMAR, IM_END, build_messages, render, system_prefix
 from app.retriever import Retriever
@@ -143,21 +144,25 @@ _WRONG_RE = re.compile(r"(неверн|неправильн|ошиб|ошибк|
 _CONFIRM_START_RE = re.compile(r"^\s*(верно|правильно|всё верно|дұрыс|иә,? дұрыс|молодец)\s*(?:[:.!,—–-]|$)", re.I)
 
 
-def repair(parsed: TutorAnswer | None, row: dict, right: bool, fb: Fallback
-           ) -> tuple[TutorAnswer, int]:
+def repair(parsed: TutorAnswer | None, row: dict, right: bool, fb: Fallback,
+           same: bool | None = None) -> tuple[TutorAnswer, int]:
     """Проверяет каждое поле и заменяет негодные. Возвращает (ответ, ущерб 0…).
+
+    right — тон разбора (наше сравнение, терпимое к «x = 4» и единицам); same — официальное
+    совпадение ответов (app/leak.is_same_answer): утечку не ищем только при нём, как и бенч.
 
     Ущерб — сколько содержимого модели пришлось выбросить: 0 — ответ модели цел,
     3 и больше — потерян диагноз или почти всё; по нему решается, перегенерировать ли.
     """
     lang, correct, task = row["language"], row["correct_answer"], row["task"]
+    same = right if same is None else same
 
     def tidy(text: str, limit: int) -> str:
         text = guard.clean(text, limit)
-        return text if right else guard.strip_leak(text, correct, task)
+        return text if same else guard.strip_leak(text, correct, task)
 
     def ok(text: str, sentence: bool = False) -> bool:
-        return guard.field_ok(text, lang, correct, task, right, sentence)
+        return guard.field_ok(text, lang, correct, task, same, sentence)
 
     damage = 0
     diagnosis = tidy(parsed.diagnosis, 420) if parsed else ""
@@ -198,15 +203,15 @@ def repair(parsed: TutorAnswer | None, row: dict, right: bool, fb: Fallback
     # проверки по ответу целиком: язык записи и утечка, собранная из разных полей
     if lang == "kk" and (not guard.language_ok(answer.text(), "kk", strict=False)
                          or guard.kazakh_share(answer.text()) < 0.1):
-        answer = TutorAnswer(fb.diagnosis(), fb.steps()[:3], fb.check_question())
+        answer = TutorAnswer(*fb.full())
         damage += 6
-    if not right and guard.leaks(answer.text(), correct, task):
+    if not same and guard.leaks(answer.text(), correct, task):
         kept = [s for s in answer.hint_steps
                 if not guard.leaks(f"{answer.diagnosis} {s}", correct, task)]
         answer = TutorAnswer(answer.diagnosis, kept, answer.check_question)
         damage += 1
         if len(kept) < 2 or guard.leaks(answer.text(), correct, task):
-            answer = TutorAnswer(fb.diagnosis(), fb.steps()[:3], fb.check_question())
+            answer = TutorAnswer(*fb.full())
             damage += 6
     return answer, damage
 
@@ -221,11 +226,11 @@ class RuleBackend:
     def ready(self) -> bool:
         return True
 
-    def warmup(self) -> None:
+    def warmup(self, timeout: float = 60.0) -> None:
         return None
 
     def generate(self, prompt: str, temperature: float = 0.0, seed: int = 0,
-                 timeout: float = 20.0) -> tuple[str, dict]:
+                 timeout: float = 20.0, n_predict: int | None = None) -> tuple[str, dict]:
         return "", {}
 
 
@@ -264,11 +269,11 @@ class HFBackend:
     def ready(self) -> bool:
         return True
 
-    def warmup(self) -> None:
+    def warmup(self, timeout: float = 60.0) -> None:
         return None
 
     def generate(self, prompt: str, temperature: float = 0.0, seed: int = 0,
-                 timeout: float = 20.0) -> tuple[str, dict]:
+                 timeout: float = 20.0, n_predict: int | None = None) -> tuple[str, dict]:
         import torch
 
         inputs = self.tokenizer(prompt, return_tensors="pt", add_special_tokens=False).to(self.device)
@@ -276,13 +281,14 @@ class HFBackend:
         if temperature > 0:
             torch.manual_seed(seed)
             kwargs = {"do_sample": True, "temperature": temperature, "top_p": 0.9}
+        max_new = min(self.max_new_tokens, n_predict or self.max_new_tokens)
         start = time.perf_counter()
         with torch.no_grad():
-            out = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens,
+            out = self.model.generate(**inputs, max_new_tokens=max_new,
                                       eos_token_id=self.eos, pad_token_id=self.eos, **kwargs)
         new = out[0][inputs["input_ids"].shape[1]:]
         took = time.perf_counter() - start
-        limit = int(new.shape[0]) >= self.max_new_tokens and int(new[-1]) != self.eos
+        limit = int(new.shape[0]) >= max_new and int(new[-1]) != self.eos
         return self.tokenizer.decode(new, skip_special_tokens=True), {
             "predicted_n": int(new.shape[0]), "predicted_per_second": new.shape[0] / max(took, 1e-6),
             "limit": limit}
@@ -307,7 +313,7 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001 — сервер ещё не поднялся
             return False
 
-    def warmup(self) -> None:
+    def warmup(self, timeout: float = 60.0) -> None:
         """Прогрев: веса попадают в память, общий префикс промпта — в кэш llama-server.
 
         У Qwen3.5 часть слоёв рекуррентная: откатить их состояние назад нельзя, поэтому
@@ -317,17 +323,17 @@ class LlamaCppBackend:
         больше не пересчитывается. Без этого прогрева кэш не срабатывает ни разу.
         """
         try:
-            self.session.post(self.base + "/completion", timeout=60, json={
+            self.session.post(self.base + "/completion", timeout=timeout, json={
                 "prompt": system_prefix() + "Язык:", "n_predict": 1, "temperature": 0,
                 "cache_prompt": True})
         except Exception:  # noqa: BLE001
             pass
 
     def generate(self, prompt: str, temperature: float = 0.0, seed: int = 0,
-                 timeout: float = 20.0) -> tuple[str, dict]:
+                 timeout: float = 20.0, n_predict: int | None = None) -> tuple[str, dict]:
         payload = {
             "prompt": prompt,
-            "n_predict": self.max_tokens,
+            "n_predict": min(self.max_tokens, n_predict or self.max_tokens),
             "temperature": temperature,
             "seed": seed,
             "cache_prompt": True,            # системный префикс не пересчитывается
@@ -373,6 +379,26 @@ def normalize_row(row: dict) -> dict:
     return out
 
 
+TASK_PROMPT_CHARS = 1500     # длиннее условие в промпт не попадает (полное — для проверки утечки)
+MIN_GEN_S = 8.0              # столько времени до HARD_DEADLINE_S оставляем на генерацию после ожидания
+REWARM_EVERY_S = 30.0        # фоновый прогрев кэша — не чаще раза в 30 с
+REWARM_TIMEOUT_S = 5.0
+SLOW_WINDOW = 20             # скользящее среднее времени ответа по последним запросам к модели
+SLOW_ENTER_S, SLOW_EXIT_S = 8.0, 6.5
+SLOW_GEN_LIMIT = 220         # лимит генерации в «медленном» режиме (без перегенерации)
+
+
+def clip_task(task: str, limit: int = TASK_PROMPT_CHARS) -> str:
+    if len(task) <= limit:
+        return task
+    return task[:limit].rsplit(" ", 1)[0] + "…"
+
+
+def estimate_tokens(text: str) -> int:
+    """Грубая оценка числа токенов с запасом: ~1,8 символа на токен (казахский дробится сильнее)."""
+    return int(len(text) / 1.8) + 1
+
+
 class Tutor:
     def __init__(self, backend: str | None = None, fewshot_k: int | None = None):
         name = backend or os.getenv("TUTOR_BACKEND", "rule")
@@ -388,23 +414,66 @@ class Tutor:
         self.max_retries = _env_int("MAX_RETRIES", 1)
         self.retry_budget = _env_float("RETRY_BUDGET_S", 5.0)
         self.deadline = _env_float("HARD_DEADLINE_S", 22.0)
-        self.ready_wait = _env_float("READY_WAIT_S", 5.0)   # сколько ждать модель, если она не готова
+        self.ready_wait = _env_float("READY_WAIT_S", 12.0)  # сколько ждать модель, если она не готова
+        self.max_new_tokens = _env_int("MAX_NEW_TOKENS", 320)
+        self.ctx_size = _env_int("CTX_SIZE", 2048)
         files = os.getenv("RAG_FILES", "data/train.csv,data/synthetic.csv").split(",")
         self.retriever = Retriever.from_csv(*[ROOT / f.strip() for f in files if f.strip()])
         self._lock = threading.Lock()
         self._ready = False
+        self._warm_lock = threading.Lock()     # занят, пока идёт прогрев: второй не запускаем
+        self._last_rewarm = float("-inf")
+        self._rewarm_gate = threading.Lock()
+        self._recent: deque[float] = deque(maxlen=SLOW_WINDOW)
+        self.slow_mode = False
         self.history: deque[dict] = deque(maxlen=500)
 
     # --- готовность
     def ready(self) -> bool:
-        if not self._ready and self.backend.ready():
-            self.backend.warmup()
-            self._ready = True
+        if self._ready:
+            return True
+        if not self._warm_lock.acquire(blocking=False):
+            return False                       # прогрев уже идёт в другом потоке
+        try:
+            if not self._ready and self.backend.ready():
+                self.backend.warmup()
+                self._ready = True
+        finally:
+            self._warm_lock.release()
         return self._ready
+
+    @property
+    def warming(self) -> bool:
+        return self._warm_lock.locked()
 
     def _rewarm(self) -> None:
         with self._lock:
-            self.backend.warmup()
+            self.backend.warmup(timeout=REWARM_TIMEOUT_S)
+
+    def _maybe_rewarm(self) -> bool:
+        now = time.monotonic()
+        with self._rewarm_gate:
+            if now - self._last_rewarm < REWARM_EVERY_S:
+                return False
+            self._last_rewarm = now
+        threading.Thread(target=self._rewarm, daemon=True).start()
+        return True
+
+    def _note_latency(self, latency: float) -> None:
+        """Скользящее среднее: при > 8 с — без перегенерации и с коротким лимитом, пока не < 6,5 с."""
+        self._recent.append(latency)
+        avg = sum(self._recent) / len(self._recent)
+        if avg > SLOW_ENTER_S:
+            self.slow_mode = True
+        elif avg < SLOW_EXIT_S:
+            self.slow_mode = False
+
+    def _gen_limit(self, prompt: str) -> int | None:
+        """Лимит генерации, если он меньше обычного (контекст 2048 или медленный режим), иначе None."""
+        limit = min(self.max_new_tokens, max(self.ctx_size - estimate_tokens(prompt) - 16, 32))
+        if self.slow_mode:
+            limit = min(limit, SLOW_GEN_LIMIT)
+        return limit if limit < self.max_new_tokens else None
 
     def wait_ready(self, timeout: float = 20.0) -> bool:
         end = time.monotonic() + timeout
@@ -420,34 +489,42 @@ class Tutor:
         start = time.perf_counter()
         row = normalize_row(row)
         right = is_right(row["student_answer"], row["correct_answer"])
+        # официальная проверка не ищет утечку только при точном совпадении ответов (бенч и жюри)
+        same = is_same_answer(row["student_answer"], row["correct_answer"])
         found = self.retriever.search(row, k=max(self.fewshot_k, 1), right=right) \
             if len(self.retriever) else []
         known = [(r, s) for r, s in found if s >= self.min_sim]
         shots = [r for r, _ in known[: self.fewshot_k]]
-        fb = Fallback(row, right, known[0][0] if known else None)
-        prompt = render(build_messages(row, list(reversed(shots))))
+        fb = Fallback(row, right, known[0][0] if known else None, same=same)
+        prompt = render(build_messages(dict(row, task=clip_task(row["task"])), list(reversed(shots))))
 
         best: tuple[TutorAnswer, int] | None = None
-        raw_best, timings, attempts, error = "", {}, 0, ""
+        raw_best, timings, attempts, error, called = "", {}, 0, "", False
         with self._lock:
-            for attempt in range(1 + self.max_retries):
+            slow = self.slow_mode
+            limit = self._gen_limit(prompt)
+            extra = {"n_predict": limit} if limit is not None else {}
+            for attempt in range(1 + (0 if slow else self.max_retries)):
                 elapsed = time.perf_counter() - start
                 if attempt and elapsed > self.retry_budget:
                     break
                 attempts += 1
                 raw, meta = "", {}
+                # ждём модель, только пока на генерацию остаётся не меньше MIN_GEN_S
+                wait = max(0.0, min(self.ready_wait, self.deadline - MIN_GEN_S - elapsed))
                 if elapsed > self.deadline - 4:
                     error = "queue timeout"        # долго ждали очереди: отвечаем запасным разбором
-                elif self.wait_ready(timeout=self.ready_wait):
+                elif self.wait_ready(timeout=wait):
+                    called = True
                     try:
                         raw, meta = self.backend.generate(
                             prompt, temperature=0.0 if attempt == 0 else 0.6, seed=attempt,
-                            timeout=max(self.deadline - (time.perf_counter() - start), 2.0))
+                            timeout=max(self.deadline - (time.perf_counter() - start), 2.0), **extra)
                     except Exception as exc:  # noqa: BLE001 — модель недоступна: запасной разбор
                         error = f"{type(exc).__name__}: {exc}"
                 else:
                     error = "model not ready"
-                answer, damage = repair(parse_lines(raw, bool(meta.get("limit"))), row, right, fb)
+                answer, damage = repair(parse_lines(raw, bool(meta.get("limit"))), row, right, fb, same)
                 if best is None or damage < best[1]:
                     best, raw_best, timings = (answer, damage), raw, meta or timings
                 if damage < 3 or self.backend.name == "rule":
@@ -455,9 +532,12 @@ class Tutor:
         answer, damage = best
         if self.backend.name == "llamacpp" and timings and timings.get("cache_n", 1) == 0:
             # кэш префикса потерян (например, llama-server перезапускался) — восстановим в фоне
-            threading.Thread(target=self._rewarm, daemon=True).start()
+            self._maybe_rewarm()
+        latency = time.perf_counter() - start
+        if called:
+            self._note_latency(latency)
         info = {
-            "latency_s": time.perf_counter() - start,
+            "latency_s": latency,
             "damage": damage,
             "attempts": attempts,
             "source": "model" if damage == 0 else ("model+repair" if damage < 3 and raw_best else "fallback"),
@@ -480,7 +560,7 @@ class Tutor:
     def stats(self) -> dict:
         items = list(self.history)
         if not items:
-            return {"requests": 0}
+            return {"requests": 0, **self.slow_state()}
         lat = sorted(i["latency_s"] for i in items)
         tps = sorted(i["gen_tps"] for i in items if i["gen_tps"])
         return {
@@ -492,4 +572,10 @@ class Tutor:
                         for s in ("model", "model+repair", "fallback")},
             "backend": self.backend.name,
             "fewshot_k": self.fewshot_k,
+            **self.slow_state(),
         }
+
+    def slow_state(self) -> dict:
+        recent = list(self._recent)
+        return {"slow_mode": self.slow_mode,
+                "latency_recent_avg_s": round(sum(recent) / len(recent), 3) if recent else 0.0}

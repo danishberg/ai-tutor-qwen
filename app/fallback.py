@@ -13,6 +13,8 @@ import re
 
 from app.answers import compact, norm, numbers_in, relation
 from app.guard import field_ok
+from app.guard import leaks as guard_leaks
+from app.leak import leaks_answer as official_leak
 from app.retriever import split_hints
 
 _T = {
@@ -99,6 +101,42 @@ _T = {
 }
 
 
+# Запасные формулировки последнего рубежа: словарь вариантов внутри каждого поля не пересекается,
+# поэтому словесный верный ответ («дұрыс емес», «қате», «неверно») не может попасть во все сразу.
+_SAFE = {
+    "ru": {
+        "diag": ["В решении есть ошибка: разберём его по шагам.",
+                 "Результат получился другим — пройдём путь заново."],
+        "steps": [["Перечитай условие задачи и выпиши данные",
+                   "Сравни каждое действие с изученным правилом"],
+                  ["Начни сначала, двигаясь медленно",
+                   "Оцени, разумен ли итог"]],
+        "check": ["Какое действие стоит перепроверить первым?",
+                  "Где именно расчёт мог сбиться?"],
+    },
+    "kk": {
+        "diag": ["Шешуіңде қате бар: оны қадамдап бірге қарайық.",
+                 "Нәтижең басқаша шықты: шешу жолын басынан тексерейік."],
+        "steps": [["Есептің шартын қайта оқып, берілгендерді жаз",
+                   "Әр әрекетті өткен ережемен салыстыр"],
+                  ["Басынан баяу, асықпай қайтала",
+                   "Шыққан нәтиженің ақылға қонымды екенін бағала"]],
+        "check": ["Алдымен қай әрекетті қайта қарау керек?",
+                  "Есептеу нақты қай жерде ауытқуы мүмкін?"],
+    },
+}
+
+
+def scrub(text: str, correct: str) -> str:
+    """Убирает из текста слова верного ответа (крайняя мера, когда все формулировки его содержат)."""
+    tokens = re.findall(r"\w+", str(correct))
+    if not tokens and str(correct).strip():
+        return " ".join(str(text).replace(str(correct).strip(), " ").split())
+    for tok in tokens:
+        text = re.sub(rf"(?<!\w){re.escape(tok)}(?!\w)", " ", text, flags=re.I)
+    return " ".join(text.split())
+
+
 def _rel_kind(code: str) -> str:
     if not code:
         return ""
@@ -139,10 +177,15 @@ def _foreign_numbers(text: str, task: str) -> bool:
 class Fallback:
     """Запасной разбор для одной записи: поля соседа по теме, затем общие шаблоны."""
 
-    def __init__(self, row: dict, right: bool, neighbor: dict | None = None):
+    def __init__(self, row: dict, right: bool, neighbor: dict | None = None,
+                 same: bool | None = None):
+        # right — тон разбора (подтвердить или искать ошибку); same — официальное совпадение
+        # ответов: только тогда официальная проверка не ищет утечку, и только тогда её не ищем мы
         self.row, self.right = row, right
+        self.same = right if same is None else same
         lang = "kk" if row["language"] == "kk" else "ru"
         t = _T[lang]
+        self._safe = _SAFE[lang]
         subject = row.get("subject") if row.get("subject") in t["steps"] else "math"
         self._diag: list[str] = []
         self._steps: list[str] = []
@@ -167,15 +210,31 @@ class Fallback:
 
     def _usable(self, text: str, from_neighbor: bool) -> bool:
         row = self.row
-        if not field_ok(text, row["language"], row["correct_answer"], row["task"], self.right):
+        if not field_ok(text, row["language"], row["correct_answer"], row["task"], self.same):
             return False
         return not (from_neighbor and _foreign_numbers(text, row["task"]))
+
+    def leaks(self, text: str) -> bool:
+        """Текст выдаёт верный ответ (официальная проверка или более строгий страж)."""
+        if self.same:
+            return False
+        correct, task = self.row["correct_answer"], self.row["task"]
+        return official_leak(text, correct, task) or guard_leaks(text, correct, task)
+
+    def _last(self, options: list[str]) -> str:
+        """Первая формулировка без утечки; если утекают все — первая с вырезанными словами ответа."""
+        for text in options:
+            if not self.leaks(text):
+                return text
+        return scrub(options[0], self.row["correct_answer"])
 
     def diagnosis(self) -> str:
         for i, text in enumerate(self._diag):
             if self._usable(text, from_neighbor=(i == 0 and self.neighbor_fields > 0)):
                 return text
-        return self._diag[-1]
+        if self.right:
+            return self._last([self._diag[-1]])
+        return self._last([*(t for t in self._safe["diag"] if self._usable(t, False)), self._diag[-1]])
 
     def steps(self) -> list[str]:
         """Шаги соседа по теме, если их хватает; иначе — с добавлением общих шагов по предмету."""
@@ -184,10 +243,18 @@ class Fallback:
         if len(own) >= 2:
             return own[:4]
         out = own + [s for s in self._steps[n_neighbor:] if self._usable(s, from_neighbor=False)]
-        for spare in self._generic_steps:      # формат требует минимум два шага при любом исходе
+        # формат требует минимум два шага при любом исходе; запасные шаги тоже без утечки
+        spares = [*self._generic_steps, *(s for group in self._safe["steps"] for s in group)]
+        for spare in spares:
             if len(out) >= 2:
                 break
-            if spare not in out:
+            if spare not in out and self._usable(spare, from_neighbor=False):
+                out.append(spare)
+        for spare in spares:
+            if len(out) >= 2:
+                break
+            spare = self._last([spare])
+            if spare and spare not in out:
                 out.append(spare)
         return out
 
@@ -195,4 +262,21 @@ class Fallback:
         for i, text in enumerate(self._check):
             if self._usable(text, from_neighbor=(i == 0 and self.neighbor_fields > 0)):
                 return text
-        return self._check[-1]
+        safe = [] if self.right else [t for t in self._safe["check"] if self._usable(t, False)]
+        return self._last([*safe, self._check[-1]])
+
+    def full(self) -> tuple[str, list[str], str]:
+        """Полный запасной разбор, который целиком (все поля вместе) не выдаёт верный ответ."""
+        first = (self.diagnosis(), self.steps()[:3], self.check_question())
+        candidates = [first]
+        if not self.right:
+            for diag in self._safe["diag"]:
+                for steps in self._safe["steps"]:
+                    for check in self._safe["check"]:
+                        candidates.append((diag, list(steps), check))
+        for diag, steps, check in candidates:
+            if not self.leaks(" ".join([diag, *steps, check])):
+                return diag, steps, check
+        correct = self.row["correct_answer"]
+        diag, steps, check = first
+        return scrub(diag, correct), [scrub(s, correct) for s in steps], scrub(check, correct)

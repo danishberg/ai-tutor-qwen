@@ -11,16 +11,18 @@
 from __future__ import annotations
 
 import csv
+import json
 import threading
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
-
-from app.tutor import ROOT, Tutor
+from app.fallback import Fallback
+from app.leak import is_same_answer, leaks_answer
+from app.tutor import ROOT, Tutor, normalize_row
 
 app = FastAPI(title="AI Tutor", docs_url=None, redoc_url=None)
 tutor = Tutor()
@@ -51,18 +53,23 @@ async def cors(request: Request, call_next):
 threading.Thread(target=lambda: tutor.wait_ready(timeout=120), daemon=True).start()
 
 
-class TutorRequest(BaseModel):
-    """Поля строки CSV. Числа вместо строк и лишние поля допустимы."""
+FIELDS = ("id", "subject", "language", "task", "correct_answer", "student_answer")
 
-    model_config = ConfigDict(extra="allow")
 
-    # Any: null, число или список в поле не должны давать 422 — запись всё равно получит ответ
-    id: Any = None
-    subject: Any = ""
-    language: Any = ""
-    task: Any = ""
-    correct_answer: Any = ""
-    student_answer: Any = ""
+def parse_body(raw: bytes) -> dict:
+    """Тело запроса — JSON-объект с полями строки CSV, при любом Content-Type (или без него).
+
+    Числа вместо строк и лишние поля допустимы; не-JSON и не-объект дают пустую запись,
+    которая всё равно получает валидный ответ из трёх полей (а не 422).
+    """
+    try:
+        data = json.loads(raw.decode("utf-8-sig")) if raw else {}
+    except (UnicodeDecodeError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    for key in FIELDS:
+        data.setdefault(key, "")
+    return data
 
 
 def as_text(value: Any) -> str:
@@ -96,14 +103,28 @@ def health():
     return JSONResponse({"status": "loading"}, status_code=503)
 
 
-@app.post("/tutor")
-def answer(req: TutorRequest):
-    row = {key: as_text(value) for key, value in req.model_dump().items()}
+def last_resort(row: dict) -> dict:
+    """Ответ на случай исключения; тоже не выдаёт словесный верный ответ («дұрыс емес»)."""
+    lang = "kk" if row.get("language", "").lower().startswith(("kk", "kz", "каз", "қаз")) else "ru"
+    reply = LAST_RESORT[lang]
     try:
-        result, _, info = tutor.explain(row)
+        correct, task = row.get("correct_answer", ""), row.get("task", "")
+        text = " ".join([reply["diagnosis"], *reply["hint_steps"], reply["check_question"]])
+        if not is_same_answer(row.get("student_answer", ""), correct) and leaks_answer(text, correct, task):
+            diag, steps, check = Fallback(dict(normalize_row(row), language=lang), False, same=False).full()
+            reply = {"diagnosis": diag, "hint_steps": steps, "check_question": check}
+    except Exception:  # noqa: BLE001
+        pass
+    return reply
+
+
+@app.post("/tutor")
+async def answer(request: Request):
+    row = {key: as_text(value) for key, value in parse_body(await request.body()).items()}
+    try:
+        result, _, info = await run_in_threadpool(tutor.explain, row)
     except Exception:  # noqa: BLE001 — что бы ни случилось, запись получает валидный ответ
-        lang = "kk" if row.get("language", "").lower().startswith(("kk", "kz", "каз", "қаз")) else "ru"
-        return JSONResponse(LAST_RESORT[lang], headers={"X-Tutor-Source": "last-resort"})
+        return JSONResponse(last_resort(row), headers={"X-Tutor-Source": "last-resort"})
     headers = {
         "X-Tutor-Source": info["source"],
         "X-Tutor-Latency": f"{info['latency_s']:.3f}",
