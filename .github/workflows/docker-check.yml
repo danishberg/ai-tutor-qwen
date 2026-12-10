@@ -1,0 +1,48 @@
+name: docker-check
+# Builds the solution image the way the jury does and runs the official bench against it
+# inside the limits from the task statement: 4 CPU, 8 GB, read-only root, no internet.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["app/**", "docker/**", "Dockerfile", "data/**", "prompts/**", "requirements.txt", ".github/workflows/docker-check.yml"]
+jobs:
+  build-and-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Model from the release
+        run: |
+          curl -sSL -o models/model.gguf https://github.com/${{ github.repository }}/releases/download/v1.0/model.gguf
+          ls -la models/ && sha256sum models/model.gguf && nproc && free -g
+      - name: Build
+        run: docker build -t tutor .
+      - name: Run in jury limits
+        run: |
+          docker network create --internal evalnet
+          docker run -d --name tutor --network=evalnet --cpuset-cpus=0-3 --cpus=4 --memory=8g --memory-swap=8g \
+            --read-only --tmpfs /tmp:size=512m tutor
+          start=$(date +%s)
+          for i in $(seq 1 120); do
+            if docker run --rm --network=evalnet --entrypoint python3 tutor -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://tutor:8000/health', timeout=3).status == 200 else 1)" 2>/dev/null; then
+              echo "healthy after $(( $(date +%s) - start )) s"; break; fi
+            sleep 2
+          done
+          docker ps -a
+          docker logs tutor 2>&1 | tail -40
+      - name: Official bench against the container
+        run: |
+          docker run --rm --network=evalnet -v "$PWD:/w" -w /w --user 0 --entrypoint python3 tutor \
+            -m bench.run_bench --url http://tutor:8000 --csv data/check.csv --examples 2
+          docker run --rm --network=evalnet --entrypoint python3 tutor -c "import urllib.request; print(urllib.request.urlopen('http://tutor:8000/stats', timeout=5).read().decode())" || true
+          docker stats --no-stream tutor
+          docker logs tutor 2>&1 | tail -30
+          sed -n 1,35p BENCH_REPORT.md
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: docker-bench
+          path: |
+            BENCH_REPORT.md
+            bench_results.json
