@@ -1,6 +1,7 @@
 name: docker-check
 # Builds the solution image the way the jury does and runs the official bench against it
 # inside the limits from the task statement: 4 CPU, 8 GB, read-only root, no internet.
+# The generated BENCH_REPORT.md is uploaded as the "docker-bench" artifact of the run.
 on:
   workflow_dispatch:
   push:
@@ -14,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Model from the release
         run: |
-          curl -sSL -o models/model.gguf https://github.com/${{ github.repository }}/releases/download/v1.0/model.gguf
+          curl -fsSL -o models/model.gguf https://github.com/${{ github.repository }}/releases/download/v1.0/model.gguf
           ls -la models/ && sha256sum models/model.gguf && nproc && free -g
       - name: Build
         run: docker build -t tutor .
@@ -33,9 +34,12 @@ jobs:
           docker logs tutor 2>&1 | tail -40
       - name: Official bench against the container
         run: |
-          docker run --rm --network=evalnet -v "$PWD:/w" -w /w --user 0 --entrypoint python3 tutor \
-            -m bench.run_bench --url http://tutor:8000 --csv data/check.csv --examples 2
-          docker run --rm --network=evalnet --entrypoint python3 tutor -c "import urllib.request; print(urllib.request.urlopen('http://tutor:8000/stats', timeout=5).read().decode())" || true
+          # The bench runs on the runner (it has the git checkout, so the report records the repository
+          # and commit); the container itself stays on the network without internet.
+          python3 -m pip install -q requests
+          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' tutor)
+          python3 -m bench.run_bench --url "http://$ip:8000" --csv data/check.csv --examples 4
+          curl -s "http://$ip:8000/stats" || true
           docker stats --no-stream tutor
           docker logs tutor 2>&1 | tail -30
           sed -n 1,35p BENCH_REPORT.md
