@@ -84,6 +84,8 @@ print("flash-linear-attention: ядра работают на этой GPU")
 if subprocess.run([sys.executable, "-c", FLA_CHECK]).returncode != 0:
     print("flash-linear-attention не работает на этой GPU — удаляю, обучение пойдёт на эталонной реализации")
     subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "flash-linear-attention", "fla-core"])
+    # transformers ≥ 5 иначе сам скачает те же ядра fla с Hub (kernels-community/fla)
+    os.environ["USE_HUB_KERNELS"] = "0"
 import torch, transformers, peft
 print("torch", torch.__version__, "| transformers", transformers.__version__, "| peft", peft.__version__,
       "| cuda:", torch.cuda.is_available())

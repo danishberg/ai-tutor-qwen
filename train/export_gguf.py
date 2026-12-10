@@ -31,12 +31,21 @@ def run(cmd: list[str], env: dict | None = None, check: bool = True) -> int:
     return proc.returncode
 
 
-def ensure_llama(work: Path, tag: str) -> tuple[Path, Path, dict]:
-    """Исходники (для конвертера) и бинарники llama.cpp нужной версии. Возвращает (src, bin, env)."""
-    src, bins = work / "llama-src", work / "llama-bin"
+EXE = ".exe" if os.name == "nt" else ""
+
+
+def ensure_llama(work: Path, tag: str, bin_dir: Path | None = None) -> tuple[Path, Path, dict]:
+    """Исходники (для конвертера) и бинарники llama.cpp нужной версии. Возвращает (src, bin, env).
+
+    bin_dir — уже распакованные бинарники того же тега (например, сборка для Windows на локальной
+    машине); без него скачивается сборка для Linux из релиза.
+    """
+    src, bins = work / "llama-src", (bin_dir or work / "llama-bin")
     if not (src / "convert_hf_to_gguf.py").exists():
         run(["git", "clone", "-q", "--depth", "1", "--branch", tag, "https://github.com/ggml-org/llama.cpp", src])
-    if not list(bins.rglob("llama-quantize")):
+    if bin_dir is not None and not list(bins.rglob("llama-quantize" + EXE)):
+        raise SystemExit(f"в {bin_dir} нет llama-quantize{EXE}")
+    if not list(bins.rglob("llama-quantize" + EXE)):
         bins.mkdir(parents=True, exist_ok=True)
         url = f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/llama-{tag}-bin-ubuntu-x64.tar.gz"
         archive = work / "llama-bin.tar.gz"
@@ -45,11 +54,11 @@ def ensure_llama(work: Path, tag: str) -> tuple[Path, Path, dict]:
         with tarfile.open(archive) as tar:
             tar.extractall(bins)
         archive.unlink()
-    bin_dir = next(bins.rglob("llama-quantize")).parent
+    bin_dir = next(bins.rglob("llama-quantize" + EXE)).parent
     for item in bin_dir.iterdir():
         if item.is_file() and item.name.startswith("llama"):
             item.chmod(0o755)
-    env = dict(os.environ, LD_LIBRARY_PATH=f"{bin_dir}:{os.environ.get('LD_LIBRARY_PATH', '')}")
+    env = dict(os.environ, LD_LIBRARY_PATH=f"{bin_dir}{os.pathsep}{os.environ.get('LD_LIBRARY_PATH', '')}")
     return src, bin_dir, env
 
 
@@ -68,15 +77,16 @@ def main() -> None:
     ap.add_argument("--calib", default="sft.jsonl")
     ap.add_argument("--no-imatrix", action="store_true")
     ap.add_argument("--threads", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("--bin-dir", default="", help="готовые бинарники llama.cpp того же тега (иначе скачать для Linux)")
     args = ap.parse_args()
 
     work = Path(args.work).resolve()
     work.mkdir(parents=True, exist_ok=True)
-    src, bin_dir, env = ensure_llama(work, args.tag)
+    src, bin_dir, env = ensure_llama(work, args.tag, Path(args.bin_dir).resolve() if args.bin_dir else None)
 
     f16 = work / "model-f16.gguf"
     if not f16.exists():
-        py_env = dict(env, PYTHONPATH=f"{src / 'gguf-py'}:{os.environ.get('PYTHONPATH', '')}")
+        py_env = dict(env, PYTHONPATH=f"{src / 'gguf-py'}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
         run([sys.executable, src / "convert_hf_to_gguf.py", args.merged, "--outtype", "f16", "--outfile", f16],
             env=py_env)
 

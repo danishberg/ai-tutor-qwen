@@ -12,15 +12,24 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
+import os
 import random
 import time
 from pathlib import Path
 
 import torch
 
+# transformers ≥ 5 сам подгружает ядра с Hub (kernels-community/fla) при model.train(); им нужен
+# Triton. Без Triton (Windows, CPU) загрузка падает — тогда остаётся эталонная реализация на torch.
+# Ноутбук выставляет USE_HUB_KERNELS=0 и сам, если ядра fla не прошли проверку на этой GPU.
+if importlib.util.find_spec("triton") is None:
+    os.environ.setdefault("USE_HUB_KERNELS", "0")
+
 SKIP_MODULES = ("visual", "vision", "merger", "projector", "audio", "lm_head", "embed")
+AMP_DTYPE = torch.float16  # тип вычислений под autocast; bfloat16 — при --base-dtype bf16
 
 
 def load_base(model_id: str, dtype: torch.dtype):
@@ -126,7 +135,7 @@ def split_model(model):
 def loss_fn(model, ids, mask, labels, amp: bool, parts=None):
     target = labels[:, 1:]
     keep = target != -100
-    with torch.autocast(device_type=ids.device.type, dtype=torch.float16, enabled=amp):
+    with torch.autocast(device_type=ids.device.type, dtype=AMP_DTYPE, enabled=amp):
         if parts is not None:
             hidden = parts[0](input_ids=ids, attention_mask=mask, use_cache=False).last_hidden_state
             logits = parts[1](hidden[:, :-1][keep])
@@ -180,7 +189,10 @@ def main() -> None:
     ap.add_argument("--time-budget-min", type=float, default=0,
                     help="если обучение не укладывается в столько минут, число шагов сокращается")
     ap.add_argument("--seed", type=int, default=13)
+    ap.add_argument("--base-dtype", choices=("fp32", "bf16"), default="fp32",
+                    help="тип замороженных весов; bf16 — для GPU с 8 ГБ (RTX 30xx/40xx), на T4 bf16 нет")
     args = ap.parse_args()
+    global AMP_DTYPE
 
     from peft import LoraConfig, get_peft_model
     from transformers import AutoTokenizer
@@ -189,6 +201,9 @@ def main() -> None:
     rng = random.Random(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     amp = device.type == "cuda"
+    base_dtype = torch.bfloat16 if args.base_dtype == "bf16" else torch.float32
+    if base_dtype == torch.bfloat16:
+        AMP_DTYPE = torch.bfloat16
     print(f"устройство: {device}" + (f" ({torch.cuda.get_device_name(0)})" if amp else ""))
 
     tokenizer = AutoTokenizer.from_pretrained(args.model)
@@ -201,12 +216,15 @@ def main() -> None:
     print(f"обучение: {len(train)} примеров, контроль: {len(val)}; длина в токенах: "
           f"медиана {lengths[len(lengths) // 2]}, максимум {lengths[-1]}")
 
-    model = load_base(args.model, torch.float32)
+    model = load_base(args.model, base_dtype)
     if hasattr(model.config, "use_cache"):
         model.config.use_cache = False
     targets = lora_targets(model)
     model = get_peft_model(model, LoraConfig(r=args.rank, lora_alpha=args.alpha, lora_dropout=args.dropout,
                                              target_modules=targets, bias="none"))
+    for p in model.parameters():
+        if p.requires_grad:   # адаптеры учатся в fp32 при любом типе замороженных весов
+            p.data = p.data.float()
     model.to(device).train()
     parts = split_model(model)
     print("логиты считаются " + ("только по токенам ответа" if parts else "по всей последовательности"))
@@ -222,7 +240,7 @@ def main() -> None:
     plan = {"total": total_steps}  # может сократиться, если не укладываемся в бюджет времени
     schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda s: (s + 1) / warmup if s < warmup else
                                                  0.5 * (1 + math.cos(math.pi * min((s - warmup) / max(plan["total"] - warmup, 1), 1.0))))
-    scaler = torch.amp.GradScaler(enabled=amp)
+    scaler = torch.amp.GradScaler(enabled=amp and AMP_DTYPE == torch.float16)
 
     log: list[dict] = []
     step, micro, started, running = 0, 0, time.time(), 0.0

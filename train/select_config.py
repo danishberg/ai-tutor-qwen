@@ -173,7 +173,7 @@ def main() -> None:
         f"LLAMA_EXTRA_ARGS=\"{best['extra']}\"\n"
         "MAX_NEW_TOKENS=320\n")
     runtime_path = (ROOT / args.runtime_out) if not Path(args.runtime_out).is_absolute() else Path(args.runtime_out)
-    runtime_path.write_text(runtime, encoding="utf-8")
+    runtime_path.write_text(runtime, encoding="utf-8", newline="\n")  # файл читает bash: без \r и на Windows
     (work / "selection.json").write_text(json.dumps(
         {"stage_a": stage_a, "stage_b": stage_b, "best": best}, ensure_ascii=False, indent=1), encoding="utf-8")
     (work / "selection.md").write_text(
