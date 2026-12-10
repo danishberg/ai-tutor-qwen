@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Репетитор, который не говорит ответ · Qwen3.5-0.8B</title>
+<meta name="description" content="Офлайн ИИ-репетитор на Qwen3.5-0.8B: разбирает ошибку ученика на русском и казахском, даёт 2–4 шага и проверочный вопрос и не называет верный ответ.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3f1ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121417" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2316181d'/%3E%3Crect x='7' y='14' width='18' height='5' rx='1.5' fill='%23e4572e'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/onest-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/onest-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#demo" data-i18n="skip">К демо</a>
+
+<header class="top">
+  <div class="wrap top__in">
+    <a class="brand" href="#top" aria-label="В начало">
+      <span class="brand__mark" aria-hidden="true"></span>
+      <span class="brand__name" data-i18n="brand">Репетитор без ответа</span>
+    </a>
+    <nav class="nav" aria-label="Разделы">
+      <a href="#demo" data-i18n="nav_demo">Демо</a>
+      <a href="#how" data-i18n="nav_how">Как устроено</a>
+      <a href="#metrics" data-i18n="nav_metrics">Замеры</a>
+    </nav>
+    <div class="langs" role="group" aria-label="Язык страницы">
+      <button type="button" data-lang="ru" aria-pressed="true">РУС</button>
+      <button type="button" data-lang="kk" aria-pressed="false">ҚАЗ</button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- 1. Hero -->
+<section class="hero wrap">
+  <div class="hero__text">
+    <p class="eyebrow" data-i18n="eyebrow">AI for Education · Торайгыров университет · 9–11 декабря 2026</p>
+    <h1 data-i18n="h1">Репетитор, который не говорит ответ</h1>
+    <p class="lead" data-i18n="lead">Офлайн-сервис на модели Qwen3.5-0.8B: по задаче, верному ответу и ответу ученика он находит ошибку, даёт 2–4 шага к решению и проверочный вопрос — на казахском или русском.</p>
+
+    <div class="rule" role="note">
+      <p class="rule__main" data-i18n-html="rule_main">Назвал верный ответ — <strong>0&nbsp;баллов</strong>.</p>
+      <p class="rule__sub" data-i18n="rule_sub">Ответил не на языке записи или сломал JSON — тоже 0. Поэтому каждое поле проверяет страж, а не надежда на модель.</p>
+    </div>
+
+    <div class="links" id="links">
+      <a class="btn btn--solid" data-link="github" href="#" hidden><span data-i18n="l_github">Код на GitHub</span></a>
+      <a class="btn" data-link="kaggle" href="#" hidden><span data-i18n="l_kaggle">Ноутбук Kaggle</span></a>
+      <a class="btn" data-link="release" href="#" hidden><span data-i18n="l_release">Модель (GGUF)</span></a>
+    </div>
+  </div>
+
+  <figure class="slip" aria-labelledby="slip-cap">
+    <figcaption id="slip-cap" class="slip__cap"><span data-i18n="slip_cap">Запись из check.csv</span> <span class="mono">#2</span></figcaption>
+    <dl class="slip__rows">
+      <div><dt data-i18n="f_task">Задача</dt><dd>Найдите f′(2), если f(x) = (5x − 1)^2.</dd></div>
+      <div><dt data-i18n="f_student">Ответ ученика</dt><dd class="mono">18</dd></div>
+      <div><dt data-i18n="f_correct">Верный ответ</dt><dd><span class="redact" role="img" aria-label="скрыт" data-i18n-aria="redacted"></span><span class="slip__note" data-i18n="slip_note">знает сервис, но не ученик</span></dd></div>
+    </dl>
+    <div class="slip__out">
+      <span class="slip__arrow" aria-hidden="true">→</span>
+      <ul class="tags">
+        <li>diagnosis</li><li>hint_steps · 2–4</li><li>check_question</li>
+      </ul>
+    </div>
+    <ul class="specs" aria-label="Ограничения">
+      <li>4 CPU</li><li>8 ГБ RAM</li><li data-i18n="spec_net">без сети</li><li data-i18n="spec_time">≤ 30 с на запись</li><li>kk · ru</li>
+    </ul>
+  </figure>
+</section>
+
+<!-- 2. Demo -->
+<section id="demo" class="block">
+  <div class="wrap">
+    <header class="block__head">
+      <p class="num">01</p>
+      <h2 data-i18n="demo_h">Попробуйте</h2>
+      <p class="block__lead" data-i18n="demo_lead">Выберите запись из check.csv или впишите свою задачу. Записанные ответы модели — из прогона бенча; живой сервис — тот же контейнер, запущенный у вас.</p>
+    </header>
+
+    <div class="presets" role="group" aria-label="Примеры из check.csv" id="presets"></div>
+
+    <div class="demo">
+      <form class="card form" id="form" novalidate>
+        <div class="seg" role="radiogroup" aria-label="Режим" id="mode">
+          <button type="button" role="radio" data-mode="recorded" aria-checked="true" data-i18n="mode_rec">Ответы модели</button>
+          <button type="button" role="radio" data-mode="live" aria-checked="false" data-i18n="mode_live">Живой сервис</button>
+        </div>
+
+        <div class="row2">
+          <label class="field"><span data-i18n="f_subject">Предмет</span>
+            <select name="subject">
+              <option value="math" data-i18n="s_math">Математика</option>
+              <option value="physics" data-i18n="s_physics">Физика</option>
+              <option value="chemistry" data-i18n="s_chemistry">Химия</option>
+              <option value="informatics" data-i18n="s_informatics">Информатика</option>
+            </select>
+          </label>
+          <label class="field"><span data-i18n="f_language">Язык ответа</span>
+            <select name="language">
+              <option value="ru">Русский · ru</option>
+              <option value="kk">Қазақша · kk</option>
+            </select>
+          </label>
+        </div>
+        <label class="field"><span data-i18n="f_task">Задача</span>
+          <textarea name="task" rows="4" required></textarea>
+        </label>
+        <div class="row2">
+          <label class="field"><span data-i18n="f_correct">Верный ответ</span>
+            <input name="correct_answer" autocomplete="off" required>
+          </label>
+          <label class="field"><span data-i18n="f_student">Ответ ученика</span>
+            <input name="student_answer" autocomplete="off" required>
+          </label>
+        </div>
+
+        <div class="live" id="live" hidden>
+          <label class="field"><span data-i18n="f_api">Адрес сервиса</span>
+            <input name="api" id="api" inputmode="url" autocomplete="off" spellcheck="false">
+          </label>
+          <button class="btn btn--solid btn--wide" type="submit" id="send" data-i18n="send">Спросить репетитора</button>
+          <p class="hint" data-i18n-html="live_hint">Запустите сервис у себя: <code>make docker-run</code> или <code>make serve</code>. Страница не запускает модель — она только отправляет запрос на <code>POST /tutor</code>.</p>
+        </div>
+      </form>
+
+      <section class="card reply" aria-live="polite" aria-labelledby="reply-h" id="reply">
+        <header class="reply__head">
+          <h3 id="reply-h" data-i18n="reply_h">Ответ репетитора</h3>
+          <p class="reply__src" id="reply-src"></p>
+        </header>
+        <div class="reply__body" id="reply-body">
+          <p class="empty" id="reply-empty" data-i18n="reply_empty">Выберите пример выше.</p>
+        </div>
+        <ul class="checks" id="checks" hidden></ul>
+      </section>
+    </div>
+  </div>
+</section>
+
+<!-- 3. How it works -->
+<section id="how" class="block block--alt">
+  <div class="wrap">
+    <header class="block__head">
+      <p class="num">02</p>
+      <h2 data-i18n="how_h">Как устроено</h2>
+      <p class="block__lead" data-i18n="how_lead">Маленькой модели оставлено только то, что требует языка. Всё, что можно посчитать или проверить кодом, делает код.</p>
+    </header>
+
+    <ol class="pipe">
+      <li class="pipe__step">
+        <span class="pipe__n">1</span>
+        <h3 data-i18n="p1_h">Код считает точно</h3>
+        <p data-i18n="p1_t">Верно или нет, связь ответов: ×8, знак, +273</p>
+      </li>
+      <li class="pipe__step">
+        <span class="pipe__n">2</span>
+        <h3 data-i18n="p2_h">Похожая задача</h3>
+        <p data-i18n="p2_t">TF-IDF по train.csv и синтетике</p>
+      </li>
+      <li class="pipe__step pipe__step--model">
+        <span class="pipe__n">3</span>
+        <h3>Qwen3.5&#8209;0.8B + LoRA</h3>
+        <p data-i18n="p3_t">GGUF в llama-server, грамматика: 4–6 строк</p>
+      </li>
+      <li class="pipe__step pipe__step--guard">
+        <span class="pipe__n">4</span>
+        <h3 data-i18n="p4_h">Страж</h3>
+        <p data-i18n="p4_t">Утечка, язык, мусор → починка → повтор → запасной разбор</p>
+      </li>
+      <li class="pipe__step pipe__step--out">
+        <span class="pipe__n">5</span>
+        <h3>JSON</h3>
+        <p class="mono">diagnosis · hint_steps · check_question</p>
+      </li>
+    </ol>
+
+    <div class="cards">
+      <article class="note">
+        <h3 data-i18n="c1_h">Строки вместо JSON</h3>
+        <p data-i18n="c1_t">Модель пишет диагноз, шаги и вопрос по строке; ключи и кавычки дописывает код. Эталонный разбор — около 140 токенов против ~158 в JSON, и формат не может сломаться.</p>
+      </article>
+      <article class="note">
+        <h3 data-i18n="c2_h">Страж ответа</h3>
+        <p data-i18n="c2_t">Строже официальной проверки: числа с пробелами и словами на двух языках, компоненты интервалов, фразы «верный ответ — …». На эталонах организаторов — 0 ложных срабатываний на 9882 полях.</p>
+      </article>
+      <article class="note">
+        <h3 data-i18n="c3_h">Прогрев кэша префикса</h3>
+        <p data-i18n="c3_t">У Qwen3.5 часть слоёв рекуррентная, и без прогрева llama-server не переиспользует ни одного токена. С прогревом — 192 из 192 токенов общего префикса на 300 запросах подряд.</p>
+      </article>
+      <article class="note">
+        <h3 data-i18n="c4_h">Конфигурация по замерам</h3>
+        <p data-i18n="c4_t">На CPU сравниваются пример в промпте, спекулятивное декодирование и квантования от Q4_K_M до Q8_0. Скорость считается как у жюри — медиана токенов JSON в секунду.</p>
+      </article>
+      <article class="note">
+        <h3 data-i18n="c5_h">Синтетика для новых тем</h3>
+        <p data-i18n="c5_t">706 записей по 32 темам, которых нет в train.csv, поровну на двух языках. Условия и ответы считает программа, записи с утечкой отбрасываются.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- 4. Metrics -->
+<section id="metrics" class="block">
+  <div class="wrap">
+    <header class="block__head">
+      <p class="num">03</p>
+      <h2 data-i18n="m_h">Замеры</h2>
+      <p class="block__lead" data-i18n="m_lead">Только цифры финальной модели из отчёта бенча. Чего не мерили — того здесь нет.</p>
+    </header>
+    <div id="metrics-body">
+      <p class="empty empty--block" data-i18n="m_empty">Замеры появятся после прогона.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot__in">
+    <p><span data-i18n="f_team">Команда проекта</span> · <a data-link="github" href="https://github.com/danishberg/ai-tutor-qwen">github.com/danishberg/ai-tutor-qwen</a></p>
+    <p><span data-i18n="f_license">Лицензия MIT</span> · <span data-i18n="f_ai">ИИ-инструменты: Claude (Anthropic)</span> — <a id="ai-tools" href="https://github.com/danishberg/ai-tutor-qwen/blob/main/AI_TOOLS.md">AI_TOOLS.md</a></p>
+  </div>
+</footer>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
