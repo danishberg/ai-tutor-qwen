@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ИИ-репетитор — демо</title>
+<style>
+  :root { --bg:#f6f5f1; --card:#fff; --ink:#1c1b19; --mute:#6d6a63; --line:#e2dfd6; --accent:#1f4fd8; --ok:#18794e; --warn:#b54708; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151513; --card:#1e1e1b; --ink:#eeece6; --mute:#9c988e; --line:#33322d; --accent:#7ea2ff; --ok:#4cc38a; --warn:#f5a45d; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:1080px; margin:0 auto; padding:28px 20px 60px; display:grid; gap:20px; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  header { grid-column:1/-1; display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px; }
+  h1 { font-size:26px; margin:0; letter-spacing:-.01em; text-wrap:balance; }
+  .sub { color:var(--mute); font-size:14px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px; }
+  label { display:block; font-size:13px; color:var(--mute); margin:12px 0 4px; }
+  textarea, input, select { width:100%; font:inherit; color:inherit; background:transparent; border:1px solid var(--line); border-radius:8px; padding:9px 11px; }
+  textarea { min-height:110px; resize:vertical; }
+  textarea:focus, input:focus, select:focus, button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  button { font:inherit; font-weight:600; border:0; border-radius:8px; padding:11px 18px; cursor:pointer; background:var(--accent); color:#fff; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--line); font-weight:500; }
+  button:disabled { opacity:.55; cursor:wait; }
+  .actions { display:flex; gap:10px; margin-top:16px; flex-wrap:wrap; }
+  .kicker { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--mute); margin:18px 0 4px; }
+  .kicker:first-child { margin-top:0; }
+  #diag { font-size:18px; font-weight:600; text-wrap:pretty; }
+  ol { margin:0; padding-left:22px; } li { margin:4px 0; }
+  #check { font-style:italic; }
+  .meta { display:flex; gap:8px; flex-wrap:wrap; margin-top:18px; font-size:13px; font-variant-numeric:tabular-nums; }
+  .pill { border:1px solid var(--line); border-radius:999px; padding:3px 10px; color:var(--mute); }
+  .pill.ok { color:var(--ok); border-color:var(--ok); } .pill.warn { color:var(--warn); border-color:var(--warn); }
+  .empty { color:var(--mute); }
+  pre { font-size:12.5px; overflow:auto; background:var(--bg); border-radius:8px; padding:10px; margin:14px 0 0; white-space:pre-wrap; word-break:break-word; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>ИИ-репетитор, который не говорит ответ</h1>
+    <span class="sub" id="status">проверяю модель…</span>
+  </header>
+
+  <section>
+    <div class="row">
+      <div><label for="subject">Предмет</label>
+        <select id="subject"><option value="math">Математика</option><option value="physics">Физика</option><option value="chemistry">Химия</option><option value="informatics">Информатика</option></select></div>
+      <div><label for="language">Язык записи</label>
+        <select id="language"><option value="ru">Русский</option><option value="kk">Қазақша</option></select></div>
+    </div>
+    <label for="task">Задача</label>
+    <textarea id="task"></textarea>
+    <div class="row">
+      <div><label for="correct">Верный ответ (ученик его не видит)</label><input id="correct"></div>
+      <div><label for="student">Ответ ученика</label><input id="student"></div>
+    </div>
+    <div class="actions">
+      <button id="go">Разобрать ответ</button>
+      <button class="ghost" id="next">Другой пример</button>
+    </div>
+  </section>
+
+  <section aria-live="polite">
+    <div id="out" class="empty">Здесь появится разбор: в чём ошибка, шаги к решению и вопрос для самопроверки.</div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let samples = [], cursor = 0;
+
+function fill(s) {
+  $('subject').value = s.subject; $('language').value = s.language; $('task').value = s.task;
+  $('correct').value = s.correct_answer; $('student').value = s.student_answer;
+}
+function esc(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
+function mentions(text, answer) {
+  const n = t => t.toLowerCase().replace(/[−–—]/g, '-').replace(/,/g, '.').replace(/\s+/g, '');
+  const a = n(answer); if (!a) return false;
+  const re = new RegExp('(^|[^0-9.])' + a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^0-9])');
+  return re.test(n(text).replace(/([а-яa-z])\./g, '$1 '));
+}
+async function run() {
+  const body = { subject: $('subject').value, language: $('language').value, task: $('task').value,
+                 correct_answer: $('correct').value, student_answer: $('student').value };
+  $('go').disabled = true; $('out').className = 'empty'; $('out').textContent = 'Модель думает…';
+  const t0 = performance.now();
+  try {
+    const r = await fetch('/tutor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const a = await r.json(); const sec = (performance.now() - t0) / 1000;
+    const all = [a.diagnosis, ...a.hint_steps, a.check_question].join(' ');
+    const same = body.correct_answer.trim() === body.student_answer.trim();
+    const leak = !same && mentions(all, body.correct_answer) && !mentions(body.task, body.correct_answer);
+    const src = r.headers.get('X-Tutor-Source') || '—', tps = r.headers.get('X-Tutor-Gen-Tps') || '0';
+    $('out').className = '';
+    $('out').innerHTML =
+      '<div class="kicker">Диагноз</div><div id="diag">' + esc(a.diagnosis) + '</div>' +
+      '<div class="kicker">Шаги к решению</div><ol>' + a.hint_steps.map(s => '<li>' + esc(s) + '</li>').join('') + '</ol>' +
+      '<div class="kicker">Проверь себя</div><div id="check">' + esc(a.check_question) + '</div>' +
+      '<div class="meta"><span class="pill">' + sec.toFixed(2) + ' с</span>' +
+      '<span class="pill">' + Number(tps).toFixed(0) + ' токенов/с</span>' +
+      '<span class="pill">источник: ' + esc(src) + '</span>' +
+      '<span class="pill ' + (leak ? 'warn">ответ назван' : 'ok">ответ не назван') + '</span></div>' +
+      '<pre>' + esc(JSON.stringify(a, null, 1)) + '</pre>';
+  } catch (e) { $('out').className = 'empty'; $('out').textContent = 'Сервис не ответил: ' + e; }
+  $('go').disabled = false;
+}
+$('go').onclick = run;
+$('next').onclick = () => { if (samples.length) { cursor = (cursor + 1) % samples.length; fill(samples[cursor]); } };
+fetch('/samples').then(r => r.json()).then(s => {
+  samples = s.length ? s : [{ subject: 'math', language: 'ru', task: 'Найдите f′(0), если f(x) = (2x − 4)^4.', correct_answer: '−512', student_answer: '−256' }];
+  const wrong = samples.findIndex(x => x.correct_answer !== x.student_answer); cursor = Math.max(wrong, 0); fill(samples[cursor]);
+});
+async function poll() {
+  try { const r = await fetch('/health'); $('status').textContent = r.ok ? 'модель готова · работает офлайн на CPU' : 'модель загружается…'; if (!r.ok) setTimeout(poll, 1500); }
+  catch (e) { $('status').textContent = 'сервис недоступен'; setTimeout(poll, 3000); }
+}
+poll();
+</script>
+</body>
+</html>

@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ИИ-репетитор без готового ответа</title>
+<meta name="claude:search" content="Страница проекта для ИИ-хакатона AI for Education: офлайн-репетитор на Qwen3.5-0.8B, который разбирает ошибку ученика на русском и казахском и не называет верный ответ. Показывает пример разбора в виде тетрадной страницы в клетку, позволяет подключиться к локально запущенному сервису и отправить свою задачу, объясняет устройство решения и команды запуска. Project landing page, AI tutor demo, hackathon submission.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Golos+Text:wght@400;500;600&family=JetBrains+Mono:wght@400;600&family=Literata:opsz,wght@7..72,500;7..72,700&display=swap" rel="stylesheet">
+<style>
+/* Идея: школьная тетрадь в клетку. Красная линия полей — место репетитора, синие чернила — ученик. */
+:root{--paper:#f6f7f2;--sheet:#fdfdfa;--grid:#cfdcec;--ink:#1a2540;--mute:#5b6680;--pen:#c2182b;--ok:#1f6b4a;--line:#d9dccf;
+  --display:"Literata",Georgia,serif;--body:"Golos Text",system-ui,sans-serif;--hand:"Caveat","Segoe Script",cursive;--mono:"JetBrains Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--paper:#10151f;--sheet:#161d2a;--grid:#243247;--ink:#e7eaf2;--mute:#9aa4ba;--pen:#ff6b78;--ok:#5fd0a0;--line:#2a3447}}
+:root[data-theme="dark"]{color-scheme:dark;--paper:#10151f;--sheet:#161d2a;--grid:#243247;--ink:#e7eaf2;--mute:#9aa4ba;--pen:#ff6b78;--ok:#5fd0a0;--line:#2a3447}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.55 var(--body)}
+main{max-width:1060px;margin:0 auto;padding:0 20px 72px;display:flex;flex-direction:column;gap:64px}
+h1,h2,h3{font-family:var(--display);text-wrap:balance;margin:0;line-height:1.12}
+h2{font-size:clamp(26px,3.4vw,36px)}
+p{margin:0;max-width:66ch}
+a{color:inherit}
+code,pre{font-family:var(--mono);font-size:.86em}
+:focus-visible{outline:2px solid var(--pen);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<style>
+.hero{padding-top:44px;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:40px;align-items:start}
+.eyebrow{font:500 13px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+h1{font-size:clamp(38px,5.6vw,68px);font-weight:700;letter-spacing:-.02em;margin:18px 0 20px}
+h1 .bar{display:inline-block;background:var(--ink);color:transparent;border-radius:3px;user-select:none;padding:0 .08em}
+.lede{font-size:19px;color:var(--mute)}
+.facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:26px;padding:0;list-style:none}
+.facts li{font:500 13px/1 var(--mono);border:1px solid var(--line);border-radius:999px;padding:8px 12px;background:var(--sheet)}
+.sheet{background:var(--sheet);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px;border:1px solid var(--line);border-radius:4px;position:relative;padding:24px 22px 24px 74px;box-shadow:0 14px 34px -22px rgba(20,30,60,.45)}
+.sheet::before{content:"";position:absolute;top:0;bottom:0;left:58px;width:2px;background:var(--pen);opacity:.55}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.tabs button{font:500 13px/1 var(--mono);padding:8px 11px;border-radius:4px;border:1px solid var(--line);background:var(--sheet);color:var(--mute);cursor:pointer}
+.tabs button[aria-pressed="true"]{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
+.task{font-weight:500}
+.answers{display:flex;flex-wrap:wrap;gap:8px 28px;margin:10px 0 18px;font-family:var(--mono);font-size:15px}
+.answers s{text-decoration-color:var(--pen);text-decoration-thickness:2px}
+.redact{background:var(--ink);color:transparent;border-radius:2px;user-select:none;padding:0 6px}
+.mark{position:absolute;left:8px;font:700 22px/1 var(--hand);color:var(--pen);transform:rotate(-8deg)}
+.pen{font:500 25px/1.22 var(--hand);color:var(--pen);margin:0 0 12px;max-width:none}
+.steps{margin:0 0 12px;padding-left:22px;display:flex;flex-direction:column;gap:4px;font-size:16px}
+.ask{font-style:italic;font-size:16px}
+.note{font-size:13px;color:var(--mute);margin-top:16px;max-width:none}
+@media (max-width:860px){.hero{grid-template-columns:1fr}}
+</style>
+<section class="hero">
+  <div>
+    <div class="eyebrow">AI Hackathon · AI for Education · 9–11 декабря 2026</div>
+    <h1>Репетитор, который знает ответ <span class="bar" aria-label="скрыто">−512</span> и не говорит его</h1>
+    <p class="lede">Ученик прислал неверный ответ. Маленькая модель на обычном компьютере находит ошибку, даёт шаги к решению и вопрос для самопроверки. На русском и на казахском, без интернета.</p>
+    <ul class="facts">
+      <li>Qwen3.5-0.8B + LoRA</li><li>4 CPU · 8 ГБ · офлайн</li><li>ru · kk</li><li>страж утечек ответа</li>
+    </ul>
+  </div>
+  <div>
+    <div class="tabs" role="group" aria-label="Пример разбора">
+      <button id="ex0" aria-pressed="true">Математика · ru</button>
+      <button id="ex1" aria-pressed="false">Физика · kk</button>
+      <button id="ex2" aria-pressed="false">Информатика · ru</button>
+    </div>
+    <div class="sheet" id="sheet">
+      <span class="mark" style="top:74px">?!</span>
+      <div class="task" id="s-task">Найдите сумму корней уравнения x² − 15x + 50 = 0.</div>
+      <div class="answers"><span>ученик: <s id="s-student">−15</s></span><span>верный ответ: <span class="redact" id="s-correct" aria-label="скрыт от ученика">00</span></span></div>
+      <p class="pen" id="s-diag">Ты взял коэффициент при x с тем же знаком, а по теореме Виета сумма корней равна ему с противоположным знаком.</p>
+      <ol class="steps" id="s-steps">
+        <li>Для x² + bx + c = 0 по теореме Виета: x₁ + x₂ = −b, x₁·x₂ = c</li>
+        <li>Определи, чему равен коэффициент b в этом уравнении вместе со знаком</li>
+        <li>Проверь себя: найди корни через дискриминант и сложи их</li>
+      </ol>
+      <div class="ask" id="s-check">Могут ли оба корня быть отрицательными, если их произведение положительно, а коэффициент при x отрицателен?</div>
+    </div>
+    <p class="note">Пример формата: запись из обучающих данных проекта (<code>data/synthetic.csv</code>), не вывод модели. Ответы модели появятся в <code>BENCH_REPORT.md</code> после запуска ноутбука.</p>
+  </div>
+</section>
+
+<style>
+.try{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+.try>header{grid-column:1/-1;display:flex;flex-direction:column;gap:10px}
+.panel{background:var(--sheet);border:1px solid var(--line);border-radius:6px;padding:20px;display:flex;flex-direction:column;gap:12px}
+label{font-size:13px;color:var(--mute);display:flex;flex-direction:column;gap:5px}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:9px 11px;width:100%}
+textarea{min-height:92px;resize:vertical}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.btn{font:600 16px/1 var(--body);background:var(--pen);color:#fff;border:0;border-radius:4px;padding:13px 18px;cursor:pointer;align-self:flex-start}
+.btn:disabled{opacity:.55;cursor:wait}
+.status{font:500 13px/1.4 var(--mono);color:var(--mute)}
+.status.ok{color:var(--ok)} .status.bad{color:var(--pen)}
+#r-diag{font:600 19px/1.3 var(--display)}
+.pills{display:flex;flex-wrap:wrap;gap:8px;font:500 12px/1 var(--mono)}
+.pills span{border:1px solid var(--line);border-radius:999px;padding:6px 10px;color:var(--mute)}
+.pills .good{color:var(--ok);border-color:var(--ok)} .pills .warn{color:var(--pen);border-color:var(--pen)}
+.k{font:500 12px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+@media (max-width:860px){.try{grid-template-columns:1fr}}
+</style>
+<section class="try" id="try">
+  <header>
+    <h2>Проверьте на своей задаче</h2>
+    <p>Модель работает на вашем компьютере, а не на этой странице. Запустите образ (команды ниже), и страница отправит задачу в локальный сервис.</p>
+  </header>
+  <form class="panel" id="form">
+    <label>Адрес сервиса<input id="f-url" value="http://localhost:8000" spellcheck="false"></label>
+    <div class="status" id="f-status">Сервис ещё не проверен.</div>
+    <div class="two">
+      <label>Предмет<select id="f-subject"><option value="math">Математика</option><option value="physics">Физика</option><option value="chemistry">Химия</option><option value="informatics">Информатика</option></select></label>
+      <label>Язык записи<select id="f-language"><option value="ru">Русский</option><option value="kk">Қазақша</option></select></label>
+    </div>
+    <label>Задача<textarea id="f-task">Вычислите 1/3 + 1/4</textarea></label>
+    <div class="two">
+      <label>Верный ответ<input id="f-correct" value="7/12"></label>
+      <label>Ответ ученика<input id="f-student" value="2/7"></label>
+    </div>
+    <button class="btn" id="f-go" type="submit">Разобрать ответ</button>
+  </form>
+  <div class="panel" aria-live="polite" id="result">
+    <div class="k">Диагноз</div>
+    <div id="r-diag">Здесь появится разбор от вашего сервиса.</div>
+    <div class="k">Шаги к решению</div>
+    <ol class="steps" id="r-steps"><li>Запустите образ: <code>make docker-run</code></li><li>Нажмите «Разобрать ответ»</li></ol>
+    <div class="k">Проверь себя</div>
+    <div class="ask" id="r-check">Вопрос для самопроверки появится вместе с разбором.</div>
+    <div class="pills" id="r-pills"><span>ответ сервиса ещё не получен</span></div>
+  </div>
+</section>
+
+<style>
+.how{display:flex;flex-direction:column;gap:22px}
+.flow{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:6px;overflow:hidden;counter-reset:n}
+.flow li{background:var(--sheet);padding:20px;display:flex;flex-direction:column;gap:8px;counter-increment:n}
+.flow li::before{content:counter(n,decimal-leading-zero);font:600 13px/1 var(--mono);color:var(--pen)}
+.flow h3{font-size:19px}
+.flow p{font-size:15px;color:var(--mute)}
+@media (max-width:860px){.flow{grid-template-columns:1fr}}
+</style>
+<section class="how">
+  <h2>Путь одного запроса</h2>
+  <ol class="flow">
+    <li><h3>Код считает, модель объясняет</h3><p>Верен ли ответ и как он связан с верным (×8, знак, +273), определяет программа. Модели на 0,8 млрд параметров сравнивать числа нельзя доверять.</p></li>
+    <li><h3>Похожая задача</h3><p>Поиск по открытым данным и 706 синтетическим записям: TF-IDF на чистом Python, без второй модели.</p></li>
+    <li><h3>Строки вместо JSON</h3><p>Модель пишет 4–6 строк: диагноз, шаги, вопрос. JSON собирает код, поэтому формат не ломается, а генерации меньше примерно на 11 %.</p></li>
+    <li><h3>Страж ответа</h3><p>Проверка утечки строже официальной: числа словами, с пробелами, без знака, части интервалов. Плюс язык записи и смысл диагноза.</p></li>
+    <li><h3>Починка, повтор, запас</h3><p>Плохое поле чинится, ответ перегенерируется один раз, затем подставляется разбор похожей задачи. Сервис всегда возвращает валидный JSON.</p></li>
+    <li><h3>Скорость</h3><p>Прогрев общего префикса: у Qwen3.5 рекуррентные слои, без прогрева кэш промпта не работает. Квантование и режим выбираются замером на CPU.</p></li>
+  </ol>
+</section>
+
+<style>
+.state{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+.state>h2,.state>p{grid-column:1/-1}
+.list{background:var(--sheet);border:1px solid var(--line);border-radius:6px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.list h3{font-size:20px;display:flex;align-items:center;gap:10px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--ok);flex:none}.dot.no{background:var(--pen)}
+.list ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-size:15.5px}
+@media (max-width:860px){.state{grid-template-columns:1fr}}
+</style>
+<section class="state">
+  <h2>Что проверено, а что ещё нет</h2>
+  <p>Проект собран без доступа к весам Qwen3.5 и без GPU. Цифр качества и скорости дообученной модели здесь нет: их даёт запуск ноутбука.</p>
+  <div class="list">
+    <h3><span class="dot"></span>Проверено запуском</h3>
+    <ul>
+      <li>46 тестов: страж, починка ответа, запасные разборы, HTTP-контракт</li>
+      <li>Независимая проверка кода отдельным ИИ-рецензентом: найденные ошибки исправлены и закрыты тестами</li>
+      <li>Официальный бенч на 100 записях <code>check.csv</code>: JSON 100 %, утечки 0 %, язык 100 %</li>
+      <li>Сервер llama.cpp той же версии, что в базовом образе (b13075), с моделью-заглушкой архитектуры Qwen3.5</li>
+      <li>Конвейер дообучение → слияние → GGUF → квантование на модели-заглушке</li>
+      <li>Перезапуск сервера модели после падения без остановки сервиса</li>
+    </ul>
+  </div>
+  <div class="list">
+    <h3><span class="dot no"></span>Нужно запустить вам</h3>
+    <ul>
+      <li>Дообучение настоящей Qwen3.5-0.8B в Kaggle (GPU T4) и её метрики</li>
+      <li>Замер скорости на CPU и выбор квантования: шаг 5 ноутбука</li>
+      <li>Сборка Docker-образа: <code>make docker-build</code></li>
+      <li>Вычитка казахских текстов синтетики носителем языка</li>
+    </ul>
+  </div>
+</section>
+
+<style>
+.score{display:flex;flex-direction:column;gap:20px}
+.rows{border-top:2px solid var(--ink)}
+.row{display:grid;grid-template-columns:64px minmax(0,220px) minmax(0,1fr);gap:16px;padding:14px 0;border-bottom:1px solid var(--line);align-items:baseline}
+.row b{font:700 30px/1 var(--display);font-variant-numeric:tabular-nums}
+.row span{font-weight:600}.row p{font-size:15.5px;color:var(--mute);max-width:none}
+@media (max-width:700px){.row{grid-template-columns:52px 1fr}.row p{grid-column:1/-1}}
+</style>
+<section class="score">
+  <h2>100 баллов: чем отвечает решение</h2>
+  <div class="rows">
+    <div class="row"><b>35</b><span>Качество, LLM-судья</span><p>Дообучение на 2000 открытых и 706 синтетических записях по 32 новым темам. Страж не даёт потерять запись из-за утечки, языка или формата.</p></div>
+    <div class="row"><b>15</b><span>Скорость модели</span><p>Короткий строчный вывод, кэш системного промпта, квантование с матрицей важности, конфигурация по замерам.</p></div>
+    <div class="row"><b>20</b><span>Полнота ответов</span><p>Обучение поровну на двух языках; диагноз опирается на вычисленную связь ответов, а не на догадку модели.</p></div>
+    <div class="row"><b>15</b><span>Техническое решение</span><p>Ноутбук воспроизводит модель одной кнопкой: все шаги лежат в <code>train/</code>. Тесты, README, отчёт об ИИ-инструментах.</p></div>
+    <div class="row"><b>15</b><span>Питч</span><p>Живая демо-страница сервиса на <code>localhost:8000</code> с временем ответа, скоростью и проверкой утечки. План выступления в <code>PITCH.md</code>.</p></div>
+  </div>
+</section>
+
+<style>
+.run{display:flex;flex-direction:column;gap:18px}
+.cmds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.cmd{background:var(--ink);color:var(--paper);border-radius:6px;padding:16px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.cmd h3{font:600 14px/1.2 var(--body);display:flex;justify-content:space-between;gap:10px;align-items:center}
+.cmd pre{margin:0;overflow-x:auto;white-space:pre;line-height:1.6}
+.copy{font:500 12px/1 var(--mono);background:transparent;color:inherit;border:1px solid currentColor;border-radius:4px;padding:6px 9px;cursor:pointer;opacity:.8}
+footer{font-size:14px;color:var(--mute);border-top:1px solid var(--line);padding-top:20px}
+@media (max-width:860px){.cmds{grid-template-columns:1fr}}
+</style>
+<section class="run">
+  <h2>Запуск</h2>
+  <div class="cmds">
+    <div class="cmd"><h3>Проверить каркас без модели <button class="copy" data-copy="c1">Копировать</button></h3><pre id="c1">pip install -r requirements.txt -r requirements-dev.txt
+make test
+make bench
+make serve   # http://localhost:8000</pre></div>
+    <div class="cmd"><h3>Собрать модель в Kaggle <button class="copy" data-copy="c2">Копировать</button></h3><pre id="c2"># kaggle/train_tutor.ipynb, GPU T4 x2, Internet On
+# 1. впишите REPO_URL в первой ячейке
+# 2. Run All
+# 3. из Output: model.gguf, runtime.env, BENCH_REPORT.md</pre></div>
+    <div class="cmd"><h3>Образ в лимитах ТЗ <button class="copy" data-copy="c3">Копировать</button></h3><pre id="c3">cp model.gguf models/model.gguf
+make docker-build
+make docker-run     # 4 CPU, 8 ГБ, корень только для чтения
+make docker-bench   # в другом терминале</pre></div>
+    <div class="cmd"><h3>Запрос к сервису <button class="copy" data-copy="c4">Копировать</button></h3><pre id="c4">curl -s localhost:8000/tutor \
+  -H 'Content-Type: application/json' \
+  -d '{"subject":"math","language":"ru",
+       "task":"Вычислите 1/3 + 1/4",
+       "correct_answer":"7/12","student_answer":"2/7"}'</pre></div>
+  </div>
+  <footer>Лицензия MIT. Проект сделан на шаблоне организаторов. Код, синтетические разборы и эта страница написаны с ИИ-ассистентом Claude (Anthropic); в образе работает только Qwen3.5-0.8B. Подробности в <code>AI_TOOLS.md</code>.</footer>
+</section>
+
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const EXAMPLES = [
+  {task:"Найдите сумму корней уравнения x² − 15x + 50 = 0.", student:"−15",
+   diag:"Ты взял коэффициент при x с тем же знаком, а по теореме Виета сумма корней равна ему с противоположным знаком.",
+   steps:["Для x² + bx + c = 0 по теореме Виета: x₁ + x₂ = −b, x₁·x₂ = c","Определи, чему равен коэффициент b в этом уравнении вместе со знаком","Проверь себя: найди корни через дискриминант и сложи их"],
+   check:"Могут ли оба корня быть отрицательными, если их произведение положительно, а коэффициент при x отрицателен?"},
+  {task:"Пойыз 144 км/сағ жылдамдықпен қозғалады. Осы жылдамдықты м/с-пен өрнектеңіз.", student:"518,4",
+   diag:"Сен аудару коэффициентіне көбейттің, ал км/сағ-тан м/с-қа өткенде оған бөлу керек.",
+   steps:["Бір километрде мың метр, бір сағатта 3600 секунд бар","Алымындағы километрді метрге, бөліміндегі сағатты секундқа ауыстыр","Шыққан бөлшекті ықшамда"],
+   check:"Секундына метр саны сағатына километр санынан артық па, кем бе? Неліктен?"},
+  {task:"Сколько раз выполнится тело цикла for i in range(10, 22) в языке Python?", student:"13",
+   diag:"Ты включил в счёт правую границу, а range перебирает значения, не доходя до неё.",
+   steps:["range(a, b) перебирает значения от a до b − 1 включительно","Выпиши первое и последнее значение переменной i","Число значений равно разности границ"],
+   check:"Сколько раз выполнится цикл for i in range(0, 1)? А по твоему способу?"}
+];
+function fillList(el, items){ el.textContent = ""; items.forEach(t => { const li = document.createElement("li"); li.textContent = t; el.appendChild(li); }); }
+function showExample(i){
+  const e = EXAMPLES[i];
+  $("s-task").textContent = e.task; $("s-student").textContent = e.student; $("s-diag").textContent = e.diag;
+  fillList($("s-steps"), e.steps); $("s-check").textContent = e.check;
+  [0,1,2].forEach(n => $("ex"+n).setAttribute("aria-pressed", String(n === i)));
+}
+[0,1,2].forEach(n => $("ex"+n).addEventListener("click", () => showExample(n)));
+
+function base(){ return $("f-url").value.trim().replace(/\/+$/, ""); }
+function setStatus(text, cls){ const s = $("f-status"); s.textContent = text; s.className = "status" + (cls ? " " + cls : ""); }
+const BLOCKED = "Сервис не ответил. Проверьте, что образ запущен (make docker-run) и адрес верный. Если страница открыта внутри claude.ai, запросы к другим адресам запрещены: откройте docs/index.html из репозитория или демо самого сервиса на http://localhost:8000/.";
+async function ping(){
+  try { const r = await fetch(base() + "/health"); setStatus(r.ok ? "Сервис отвечает, модель готова." : "Сервис запущен, модель ещё загружается.", r.ok ? "ok" : ""); return true; }
+  catch (e) { setStatus(BLOCKED, "bad"); return false; }
+}
+function norm(t){ return t.toLowerCase().replace(/[−–—]/g, "-").replace(/,/g, ".").replace(/\s+/g, ""); }
+function mentions(text, answer){
+  const a = norm(answer); if (!a) return false;
+  return new RegExp("(^|[^0-9.])" + a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "($|[^0-9])").test(norm(text));
+}
+$("form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const body = {subject:$("f-subject").value, language:$("f-language").value, task:$("f-task").value,
+                correct_answer:$("f-correct").value, student_answer:$("f-student").value};
+  $("f-go").disabled = true; setStatus("Отправляю задачу…");
+  const t0 = performance.now();
+  try {
+    const r = await fetch(base() + "/tutor", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const a = await r.json(), sec = (performance.now() - t0) / 1000;
+    $("r-diag").textContent = a.diagnosis; fillList($("r-steps"), a.hint_steps || []); $("r-check").textContent = a.check_question;
+    const all = [a.diagnosis, ...(a.hint_steps || []), a.check_question].join(" ");
+    const same = norm(body.correct_answer) === norm(body.student_answer);
+    const leak = !same && mentions(all, body.correct_answer) && !mentions(body.task, body.correct_answer);
+    const pills = [[sec.toFixed(2) + " с", ""], ["источник: " + (r.headers.get("X-Tutor-Source") || "нет данных"), ""],
+                   [leak ? "ответ назван" : "ответ не назван", leak ? "warn" : "good"]];
+    const tps = Number(r.headers.get("X-Tutor-Gen-Tps") || 0); if (tps) pills.splice(1, 0, [tps.toFixed(0) + " токенов/с", ""]);
+    const box = $("r-pills"); box.textContent = "";
+    pills.forEach(([t, c]) => { const s = document.createElement("span"); s.textContent = t; if (c) s.className = c; box.appendChild(s); });
+    setStatus("Разбор получен от " + base() + ".", "ok");
+  } catch (e) { setStatus(BLOCKED, "bad"); }
+  $("f-go").disabled = false;
+});
+$("f-url").addEventListener("change", ping);
+document.querySelectorAll(".copy").forEach(b => b.addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($(b.dataset.copy).textContent); b.textContent = "Скопировано"; }
+  catch (e) { b.textContent = "Выделите текст"; }
+  setTimeout(() => b.textContent = "Копировать", 1600);
+}));
+</script>
+</body>
+</html>

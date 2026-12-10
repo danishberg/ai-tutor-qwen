@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+bench_results.json
+local_eval.json
+sft.jsonl
+val.jsonl
+work/
+work_nb/
+models/*
+!models/.gitkeep
+*.gguf
+*.safetensors

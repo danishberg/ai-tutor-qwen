@@ -1,0 +1,13 @@
+.git
+.github
+docs
+kaggle
+train
+tests
+tools
+reports
+bench
+base
+**/__pycache__
+*.md
+bench_results.json
