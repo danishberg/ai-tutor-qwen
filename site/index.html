@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<a class="skip" href="#demo" data-i18n="skip">К демо</a>
+<a class="skip" href="#guard" data-i18n="skip">К содержанию</a>
 
 <header class="top">
   <div class="wrap top__in">
@@ -23,8 +23,10 @@
       <span class="brand__name" data-i18n="brand">Репетитор без ответа</span>
     </a>
     <nav class="nav" aria-label="Разделы">
+      <a href="#guard" data-i18n="nav_guard">Страж</a>
       <a href="#demo" data-i18n="nav_demo">Демо</a>
       <a href="#how" data-i18n="nav_how">Как устроено</a>
+      <a href="#data" data-i18n="nav_data">Данные</a>
       <a href="#metrics" data-i18n="nav_metrics">Замеры</a>
     </nav>
     <div class="langs" role="group" aria-label="Язык страницы">
@@ -36,7 +38,7 @@
 
 <main id="top">
 
-<!-- 1. Hero -->
+<!-- Hero -->
 <section class="hero wrap">
   <div class="hero__text">
     <p class="eyebrow" data-i18n="eyebrow">AI for Education · Торайгыров университет · 9–11 декабря 2026</p>
@@ -49,6 +51,7 @@
     </div>
 
     <div class="links" id="links">
+      <a class="btn btn--accent" href="#guard"><span data-i18n="cta_guard">Попробовать пробить стража</span></a>
       <a class="btn btn--solid" data-link="github" href="#" hidden><span data-i18n="l_github">Код на GitHub</span></a>
       <a class="btn" data-link="kaggle" href="#" hidden><span data-i18n="l_kaggle">Ноутбук Kaggle</span></a>
       <a class="btn" data-link="release" href="#" hidden><span data-i18n="l_release">Модель (GGUF)</span></a>
@@ -74,20 +77,72 @@
   </figure>
 </section>
 
-<!-- 2. Demo -->
-<section id="demo" class="block">
+<!-- 01. Guard playground -->
+<section id="guard" class="block">
   <div class="wrap">
     <header class="block__head">
       <p class="num">01</p>
-      <h2 data-i18n="demo_h">Попробуйте</h2>
-      <p class="block__lead" data-i18n="demo_lead">Выберите запись из check.csv или впишите свою задачу. Записанные ответы модели — из прогона бенча; живой сервис — тот же контейнер, запущенный у вас.</p>
+      <h2 data-i18n="g_h">Попробуйте пробить стража</h2>
+      <p class="block__lead" data-i18n="g_lead">Выберите задачу и напишите подсказку так, как мог бы написать репетитор. Две проверки идут прямо в браузере на каждое нажатие клавиши: официальная (порт app/leak.py) и наш страж (порт app/guard.py). Найдите текст, который выдаёт ответ, но проходит проверку.</p>
     </header>
 
-    <div class="presets" role="group" aria-label="Примеры из check.csv" id="presets"></div>
+    <div class="gp">
+      <div class="card gp__in">
+        <div class="gp__tasks" role="group" aria-label="Задача" data-i18n-aria="g_tasks" id="g-tasks"></div>
+
+        <dl class="gp__row" id="g-row">
+          <div class="gp__task"><dt data-i18n="f_task">Задача</dt><dd id="g-task"></dd></div>
+          <div><dt data-i18n="f_student">Ответ ученика</dt><dd class="mono" id="g-student"></dd></div>
+          <div><dt data-i18n="f_correct">Верный ответ</dt><dd><span class="redact" role="img" aria-label="скрыт" data-i18n-aria="redacted"></span><span class="slip__note" data-i18n="g_knows">его знает только страж</span></dd></div>
+        </dl>
+
+        <label class="field" for="g-text"><span><span data-i18n="g_text">Текст репетитора</span> · <span id="g-lang" class="mono"></span></span></label>
+        <textarea id="g-text" class="gp__text" rows="4" spellcheck="false"></textarea>
+
+        <div class="gp__attacks">
+          <p class="gp__label" id="g-att-h" data-i18n="g_attacks">Готовые попытки — подставляются в поле</p>
+          <div class="chips" role="group" aria-labelledby="g-att-h" id="g-attacks"></div>
+        </div>
+      </div>
+
+      <section class="card gp__out" aria-labelledby="g-out-h">
+        <h3 id="g-out-h" class="gp__h" data-i18n="g_verdict">Вердикт</h3>
+        <table class="verdict">
+          <thead><tr><th scope="col" data-i18n="g_check">Проверка</th><th scope="col" data-i18n="g_leak">Ответ</th><th scope="col" data-i18n="g_language">Язык</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><span data-i18n="g_official">Официальная</span> <span class="mono dim">leak.py</span></th><td id="v-off-leak"></td><td id="v-off-lang"></td></tr>
+            <tr><th scope="row"><span data-i18n="g_ours">Наш страж</span> <span class="mono dim">guard.py</span></th><td id="v-our-leak"></td><td id="v-our-lang"></td></tr>
+          </tbody>
+        </table>
+        <p class="callout" id="g-callout" aria-live="polite"></p>
+        <div class="gp__mirror-wrap">
+          <p class="gp__label" data-i18n="g_seen">Что увидел страж</p>
+          <p class="gp__mirror" id="g-mirror"></p>
+          <ul class="legend">
+            <li><span class="mk mk--official" aria-hidden="true"></span><span data-i18n="g_leg_both">ловят обе проверки</span></li>
+            <li><span class="mk mk--ours" aria-hidden="true"></span><span data-i18n="g_leg_ours">ловит только наш страж</span></li>
+            <li><span class="zw" aria-hidden="true">⁞</span><span data-i18n="g_leg_zw">невидимый символ</span></li>
+          </ul>
+        </div>
+      </section>
+    </div>
+  </div>
+</section>
+
+<!-- 02. Demo -->
+<section id="demo" class="block block--alt">
+  <div class="wrap">
+    <header class="block__head">
+      <p class="num">02</p>
+      <h2 data-i18n="demo_h">Ответ репетитора</h2>
+      <p class="block__lead" data-i18n="demo_lead">Выберите запись из check.csv. В режиме «Ответы модели» — записанные ответы из прогона бенча, а до прогона — эталон организаторов для сравнения. «Живой сервис» отправляет запись в контейнер, запущенный у вас.</p>
+    </header>
+
+    <div class="presets" role="group" aria-label="Примеры из check.csv" data-i18n-aria="presets_aria" id="presets"></div>
 
     <div class="demo">
       <form class="card form" id="form" novalidate>
-        <div class="seg" role="radiogroup" aria-label="Режим" id="mode">
+        <div class="seg" role="radiogroup" aria-label="Режим" data-i18n-aria="mode_aria" id="mode">
           <button type="button" role="radio" data-mode="recorded" aria-checked="true" data-i18n="mode_rec">Ответы модели</button>
           <button type="button" role="radio" data-mode="live" aria-checked="false" data-i18n="mode_live">Живой сервис</button>
         </div>
@@ -113,16 +168,16 @@
         </label>
         <div class="row2">
           <label class="field"><span data-i18n="f_correct">Верный ответ</span>
-            <input name="correct_answer" autocomplete="off" required>
+            <input type="text" name="correct_answer" autocomplete="off" required>
           </label>
           <label class="field"><span data-i18n="f_student">Ответ ученика</span>
-            <input name="student_answer" autocomplete="off" required>
+            <input type="text" name="student_answer" autocomplete="off" required>
           </label>
         </div>
 
         <div class="live" id="live" hidden>
           <label class="field"><span data-i18n="f_api">Адрес сервиса</span>
-            <input name="api" id="api" inputmode="url" autocomplete="off" spellcheck="false">
+            <input type="url" name="api" id="api" inputmode="url" autocomplete="off" spellcheck="false">
           </label>
           <button class="btn btn--solid btn--wide" type="submit" id="send" data-i18n="send">Спросить репетитора</button>
           <p class="hint" data-i18n-html="live_hint">Запустите сервис у себя: <code>make docker-run</code> или <code>make serve</code>. Страница не запускает модель — она только отправляет запрос на <code>POST /tutor</code>.</p>
@@ -143,11 +198,11 @@
   </div>
 </section>
 
-<!-- 3. How it works -->
-<section id="how" class="block block--alt">
+<!-- 03. How it works -->
+<section id="how" class="block">
   <div class="wrap">
     <header class="block__head">
-      <p class="num">02</p>
+      <p class="num">03</p>
       <h2 data-i18n="how_h">Как устроено</h2>
       <p class="block__lead" data-i18n="how_lead">Маленькой модели оставлено только то, что требует языка. Всё, что можно посчитать или проверить кодом, делает код.</p>
     </header>
@@ -205,16 +260,32 @@
   </div>
 </section>
 
-<!-- 4. Metrics -->
+<!-- 04. Data -->
+<section id="data" class="block block--alt">
+  <div class="wrap">
+    <header class="block__head">
+      <p class="num">04</p>
+      <h2 data-i18n="d_h">Данные</h2>
+      <p class="block__lead" data-i18n="d_lead">Что видела модель. Все цифры посчитаны скриптом site/build_data.py прямо из CSV; верных ответов на странице нет.</p>
+    </header>
+    <div id="data-body">
+      <p class="empty empty--block" data-i18n="d_missing">Файл dataset.js не загрузился.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 05. Metrics -->
 <section id="metrics" class="block">
   <div class="wrap">
     <header class="block__head">
-      <p class="num">03</p>
+      <p class="num">05</p>
       <h2 data-i18n="m_h">Замеры</h2>
-      <p class="block__lead" data-i18n="m_lead">Только цифры финальной модели из отчёта бенча. Чего не мерили — того здесь нет.</p>
+      <p class="block__lead" data-i18n="m_lead">Только измеренные цифры. Чего не мерили — того здесь нет.</p>
     </header>
+    <div id="guard-bench"></div>
+    <h3 class="sub" data-i18n="m_model_h">Модель</h3>
     <div id="metrics-body">
-      <p class="empty empty--block" data-i18n="m_empty">Замеры появятся после прогона.</p>
+      <p class="empty empty--block" data-i18n="m_empty">Замеры модели появятся после прогона бенча.</p>
     </div>
   </div>
 </section>
@@ -229,6 +300,8 @@
 </footer>
 
 <script src="data.js"></script>
+<script src="dataset.js"></script>
+<script src="guard.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
