@@ -15,7 +15,7 @@ RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt \
 COPY app/ app/
 COPY prompts/ prompts/
 # Открытые данные: индекс поиска похожих задач (RAG) и примеры для демо-страницы
-COPY data/train.csv data/synthetic.csv data/check.csv data/
+COPY data/train.csv data/synthetic.csv data/extra.csv data/check.csv data/
 COPY models/ models/
 COPY docker/ docker/
 RUN cp docker/entrypoint.sh /entrypoint.sh && chmod +x /entrypoint.sh \

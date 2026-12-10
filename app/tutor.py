@@ -8,7 +8,7 @@
 Главные настройки (переменные окружения):
   FEWSHOT_K        auto | 0 | 1 | 2 — сколько найденных примеров класть в промпт.
                    auto: 0 для дообученной модели, 1 для базовой (TUTOR_FINETUNED=0).
-  RAG_MIN_SIM      порог близости, ниже которого найденная задача считается чужой темой (0.7).
+  RAG_MIN_SIM      порог близости, ниже которого найденная задача считается чужой темой (0.45).
   MAX_NEW_TOKENS   лимит длины ответа модели (320; казахские разборы длиннее русских).
   USE_GRAMMAR      1 — ограничивать вывод грамматикой GBNF (4–6 строк).
   MAX_RETRIES      сколько раз перегенерировать забракованный ответ (1).
@@ -410,14 +410,14 @@ class Tutor:
             else:
                 fewshot_k = int(raw)
         self.fewshot_k = max(0, min(int(fewshot_k), 3))
-        self.min_sim = _env_float("RAG_MIN_SIM", 0.7)
+        self.min_sim = _env_float("RAG_MIN_SIM", 0.45)
         self.max_retries = _env_int("MAX_RETRIES", 1)
         self.retry_budget = _env_float("RETRY_BUDGET_S", 5.0)
         self.deadline = _env_float("HARD_DEADLINE_S", 22.0)
         self.ready_wait = _env_float("READY_WAIT_S", 12.0)  # сколько ждать модель, если она не готова
         self.max_new_tokens = _env_int("MAX_NEW_TOKENS", 320)
         self.ctx_size = _env_int("CTX_SIZE", 2048)
-        files = os.getenv("RAG_FILES", "data/train.csv,data/synthetic.csv").split(",")
+        files = os.getenv("RAG_FILES", "data/train.csv,data/synthetic.csv,data/extra.csv").split(",")
         self.retriever = Retriever.from_csv(*[ROOT / f.strip() for f in files if f.strip()])
         self._lock = threading.Lock()
         self._ready = False

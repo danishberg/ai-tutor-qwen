@@ -73,7 +73,7 @@ def build(rows: list[dict], index_rows: list[dict], shot_share: float, min_sim: 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--train", nargs="*", default=["data/train.csv", "data/synthetic.csv"])
+    ap.add_argument("--train", nargs="*", default=["data/train.csv", "data/synthetic.csv", "data/extra.csv"])
     ap.add_argument("--val", default="data/check.csv")
     ap.add_argument("--out", default="sft.jsonl")
     ap.add_argument("--val-out", default="val.jsonl")
